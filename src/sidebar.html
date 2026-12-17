@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<style>
+  :root{--bg:#0F172A;--panel:#1B2336;--panel2:#232E47;--border:#334155;--text:#F8FAFC;--muted:#94A3B8;--faint:#64748B;--blue:#38BDF8;--green:#22C55E;--orange:#f39c3c;--red:#ef476f;--radius:12px}
+  *{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",system-ui,sans-serif}
+  body{background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;user-select:none}
+  header{padding:16px 16px 12px}
+  header h1{font-size:16px;font-weight:800;letter-spacing:.01em}
+  header p{font-size:11px;color:var(--muted);margin-top:3px}
+  #collapseBtn{margin:0 12px 8px;padding:6px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--muted);font-size:13px;cursor:pointer}
+  #collapseBtn:hover{background:var(--panel2);color:var(--text)}
+  #dashBtn{margin:0 12px 4px;padding:11px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);color:var(--text);font-size:13px;font-weight:700;cursor:pointer;text-align:left;width:calc(100% - 24px)}
+  #dashBtn:hover{background:var(--panel2)}
+  #dashBtn.active{border-color:var(--blue);background:#1d2745}
+  #dashBtn small{display:block;font-size:10px;font-weight:400;color:var(--muted);margin-top:3px}
+  #list{flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:#343a4d transparent}
+  .acc{display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--radius);cursor:pointer;border:1px solid transparent;background:var(--panel);transition:background .12s,border-color .12s}
+  .acc:hover{background:var(--panel2)}
+  .acc.active{border-color:var(--blue);background:#1d2745}
+  .dot{width:34px;height:34px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;color:#fff;position:relative}
+  .statusdot{position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;border:2px solid var(--bg);background:#6f727e}
+  .statusdot.login{background:var(--green)} .statusdot.perlu_login{background:var(--orange)}
+  .meta{flex:1;min-width:0}
+  .name{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .email{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+  .badge{font-size:9px;background:var(--blue);color:#fff;padding:2px 7px;border-radius:999px;font-weight:800;flex:none;letter-spacing:.04em}
+  .icon{background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px;padding:4px 5px;border-radius:6px;flex:none}
+  .icon:hover{color:#fff;background:#343a4d}.icon.danger:hover{background:#7a2630}
+  footer{padding:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;background:#171922}
+  #addBtn{width:100%;padding:11px;border:none;border-radius:var(--radius);background:var(--blue);color:#fff;font-size:13px;font-weight:800;cursor:pointer}
+  #addBtn:hover{background:#3d68e0}
+  .row{display:flex;gap:8px}.row button{flex:1;padding:8px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);font-size:12px;cursor:pointer}
+  .row button:hover{background:var(--panel2)}
+  #editor{display:none;flex-direction:column;gap:8px}
+  #editor input{width:100%;padding:9px 10px;border-radius:9px;border:1px solid var(--blue);background:#0f1015;color:#fff;font-size:13px;outline:none}
+  #editor .row button.ok{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:800}
+  #proxyBox{border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;background:var(--panel)}
+  #proxyBox summary{font-size:12px;font-weight:800;cursor:pointer;color:var(--text)}
+  .pxform{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+  .pxform input{padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:#0f1015;color:#fff;font-size:12px;outline:none;width:100%}
+  .pxform input:focus{border-color:var(--blue)}
+  .pxform .row input{flex:1;min-width:0}
+  #pxSave{padding:10px;border:none;border-radius:9px;background:var(--green);color:#fff;font-size:12px;font-weight:800;cursor:pointer}
+  #pxSave:hover{background:#27a862}
+  .pxnote{font-size:10px;color:var(--faint);line-height:1.5}
+  #proxyBtn{width:100%;padding:10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);color:var(--text);font-size:12px;font-weight:800;cursor:pointer}
+  #proxyBtn:hover{background:var(--panel2)}
+  #proxyMsg,#updateMsg{font-size:10.5px;color:var(--muted);text-align:center;min-height:13px;line-height:1.5}
+  #updateBtn{width:100%;padding:10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);color:var(--text);font-size:12px;font-weight:800;cursor:pointer}
+  #updateBtn:hover{background:var(--panel2)}
+  #updateBtn.available{background:var(--green);border-color:var(--green);color:#fff}
+  #hint{font-size:10px;color:var(--faint);text-align:center;line-height:1.6}
+  body.collapsed header h1,body.collapsed header p,body.collapsed #dashBtn small,body.collapsed .meta,body.collapsed .badge,body.collapsed .icon,body.collapsed #proxyBox,body.collapsed #proxyMsg,body.collapsed #updateMsg,body.collapsed #hint,body.collapsed #editor{display:none!important}
+  body.collapsed header{padding:14px 6px 10px;text-align:center}
+  body.collapsed #dashBtn,body.collapsed #addBtn,body.collapsed #proxyBtn,body.collapsed #updateBtn,body.collapsed .row button{font-size:0;padding:11px 0;text-align:center}
+  body.collapsed #dashBtn::first-letter{font-size:17px}
+  body.collapsed #addBtn::first-letter{font-size:17px;font-weight:800}
+  body.collapsed .acc{justify-content:center;padding:8px 0}
+  body.collapsed #list{padding:10px 8px}
+  body.collapsed footer{padding:10px 8px}
+  #proxyIndicator{display:flex;align-items:center;gap:8px;margin:10px 12px 4px;padding:9px 12px;border-radius:11px;font-size:11.5px;font-weight:800;border:1px solid var(--border);background:var(--panel)}
+  #proxyIndicator .pdot{width:10px;height:10px;border-radius:50%;flex:none;background:#64748B}
+  #proxyIndicator.on{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.10);color:#4ADE80}
+  #proxyIndicator.on .pdot{background:#22C55E;box-shadow:0 0 0 0 rgba(34,197,94,.6);animation:pulse 1.8s infinite}
+  #proxyIndicator.off{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.10);color:#F87171}
+  #proxyIndicator.off .pdot{background:#EF4444}
+  @keyframes pulse{70%{box-shadow:0 0 0 7px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+  body.collapsed #proxyIndicator{justify-content:center;padding:9px 0}
+  body.collapsed #proxyIndicator span{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>Muse Multi Akun</h1>
+  <p id="summary">Klik akun untuk ganti. Semua sesi tetap login.</p>
+</header>
+<div id="proxyIndicator" class="off"><i class="pdot"></i><span id="proxyIndicatorText">Proxy: memeriksa…</span></div>
+<button id="collapseBtn" title="Kecilkan / besarkan sidebar">&#9776;</button>
+<button id="dashBtn">&#128202; Dashboard Statistik<small id="dashSub">Ringkasan semua akun</small></button>
+<div id="list"></div>
+<footer>
+  <div id="editor">
+    <input id="editorInput" maxlength="40" placeholder="Nama akun">
+    <div class="row">
+      <button class="ok" id="editorOk">Simpan</button>
+      <button id="editorCancel">Batal</button>
+    </div>
+  </div>
+  <button id="addBtn">+ Tambah Akun</button>
+  <div class="row">
+    <button id="reloadBtn">&#8635; Reload</button>
+    <button id="homeBtn">&#8962; muse.ai</button>
+  </div>
+  <button id="updateBtn">&#8635; Cek Update</button>
+  <div id="updateMsg"></div>
+  <div id="hint">Nama &amp; email terbaca otomatis setelah login.<br>Sesi tiap akun tersimpan terpisah.</div>
+</footer>
+<script>
+  var state = { accounts: [], active: null, mode: 'dashboard' };
+  var editing = null; // {id}
+  var confirmDelete = null;
+
+  function send(obj) { window.ipc.postMessage(JSON.stringify(obj)); }
+  function statusText(a) {
+    if (a.status === 'login') return 'Sudah login';
+    if (a.status === 'perlu_login') return 'Perlu login';
+    return 'Memeriksa status…';
+  }
+
+  window.render = function (s) {
+    state = s;
+    var loggedIn = state.accounts.filter(function (a) { return a.status === 'login'; }).length;
+    document.getElementById('summary').textContent =
+      state.accounts.length + ' akun • ' + loggedIn + ' sudah login';
+    document.getElementById('dashSub').textContent =
+      state.accounts.length + ' akun • ' + loggedIn + ' login • dibuka ' +
+      (state.launch_count || 0) + ' kali';
+    document.getElementById('dashBtn').className =
+      state.mode === 'dashboard' ? 'active' : '';
+    document.body.className = state.sidebar_collapsed ? 'collapsed' : '';
+    var pi = document.getElementById('proxyIndicator');
+    pi.className = state.proxy_active ? 'on' : 'off';
+    document.getElementById('proxyIndicatorText').textContent =
+      state.proxy_active ? 'Proxy AKTIF' : 'Proxy TIDAK AKTIF';
+    var ub = document.getElementById('updateBtn');
+    ub.className = state.update_available ? 'available' : '';
+    ub.innerHTML = state.update_available
+      ? '&#11015; Update Tersedia — Pasang Sekarang'
+      : '&#8635; Cek Update (v' + (state.version || '?') + ')';
+    document.getElementById('updateMsg').textContent = state.update_message || '';
+
+    var list = document.getElementById('list');
+    list.innerHTML = '';
+    state.accounts.forEach(function (a) {
+      var isActive = a.id === state.active && state.mode === 'account';
+      var el = document.createElement('div');
+      el.className = 'acc' + (isActive ? ' active' : '');
+      var initial = (a.name || a.email || '?').trim().charAt(0).toUpperCase() || '?';
+      el.innerHTML =
+        '<div class="dot"><span class="initial"></span><span class="statusdot"></span></div>' +
+        '<div class="meta"><div class="name"></div><div class="email"></div></div>' +
+        (isActive ? '<span class="badge">AKTIF</span>' : '') +
+        '<button class="icon" title="Ganti nama manual">&#9998;</button>' +
+        '<button class="icon danger" title="Hapus akun">' +
+          (confirmDelete === a.id ? 'Yakin?' : '&#10005;') + '</button>';
+      el.querySelector('.dot').style.background = a.color;
+      el.querySelector('.initial').textContent = initial;
+      el.querySelector('.statusdot').className =
+        'statusdot ' + (a.status || '');
+      el.querySelector('.statusdot').title = statusText(a);
+      el.querySelector('.name').textContent = a.name;
+      var sub = a.email || statusText(a);
+      if (typeof a.usage_used_percent === 'number' && a.usage_used_percent >= 0) {
+        sub += ' \u2022 sisa ' + Math.round(100 - a.usage_used_percent) + '%';
+      }
+      el.querySelector('.email').textContent = sub;
+      el.onclick = function () { confirmDelete = null; send({ type: 'switch', id: a.id }); };
+      var btns = el.querySelectorAll('.icon');
+      btns[0].onclick = function (e) {
+        e.stopPropagation(); openEditor(a.id, a.name);
+      };
+      btns[1].onclick = function (e) {
+        e.stopPropagation();
+        if (confirmDelete === a.id) {
+          confirmDelete = null; send({ type: 'delete', id: a.id });
+        } else { confirmDelete = a.id; window.render(state); }
+      };
+      list.appendChild(el);
+    });
+  };
+
+  function openEditor(id, value) {
+    editing = { id: id };
+    document.getElementById('editor').style.display = 'flex';
+    var input = document.getElementById('editorInput');
+    input.value = value || '';
+    input.placeholder = 'Nama baru (manual)';
+    input.focus(); input.select();
+  }
+  function closeEditor() {
+    editing = null;
+    document.getElementById('editor').style.display = 'none';
+  }
+  document.getElementById('collapseBtn').onclick = function () { send({ type: 'sidebar_toggle' }); };
+  document.getElementById('dashBtn').onclick = function () {
+    send({ type: 'dashboard' });
+  };
+  // Tambah akun langsung membuka halaman login; nama terbaca otomatis.
+  document.getElementById('addBtn').onclick = function () {
+    send({ type: 'add' });
+  };
+  document.getElementById('editorCancel').onclick = closeEditor;
+  document.getElementById('editorOk').onclick = function () {
+    var name = document.getElementById('editorInput').value.trim();
+    if (name && editing) send({ type: 'rename', id: editing.id, name: name });
+    closeEditor();
+  };
+  document.getElementById('editorInput').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') document.getElementById('editorOk').click();
+    if (e.key === 'Escape') closeEditor();
+  });
+  document.getElementById('updateBtn').onclick = function () { send({ type: 'update' }); };
+  document.getElementById('reloadBtn').onclick = function () { send({ type: 'reload' }); };
+  document.getElementById('homeBtn').onclick = function () { send({ type: 'home' }); };
+
+  send({ type: 'ready' });
+</script>
+</body>
+</html>
