@@ -215,7 +215,16 @@ const DETECTION_JS: &str = r##"
         }
       } else if (nk === "topuplabel" || nk === "additionaltokenslabel" ||
                  nk === "extratokenslabel") {
-        if (typeof v === "string" && v.length < 80) netUsage.extra = v;
+        if (typeof v === "string" && v.trim() && v.length < 80) {
+          netUsage.extra = /^token tambahan/i.test(v.trim()) ? v.trim() : "Token tambahan: " + v.trim();
+        }
+      } else if (nk === "additionaltokens" || nk === "extratokens" ||
+                 nk === "bonustokens" || nk === "topuptokens" ||
+                 nk === "additionaltokenbalance" || nk === "extratokenbalance") {
+        if ((typeof v === "number" && isFinite(v)) ||
+            (typeof v === "string" && /^\s*[\d.,]+\s*[BMKbmk]?(\s*tokens?)?\s*$/.test(v))) {
+          netUsage.extra = "Token tambahan: " + String(v).trim().slice(0, 40);
+        }
       } else if (nk === "subscription" && typeof v === "string") {
         var pl2 = planLabel(v);
         if (pl2) netUsage.plan = pl2;
@@ -419,8 +428,13 @@ const DETECTION_JS: &str = r##"
         m = text.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(remaining|left|tersisa|sisa)/i);
         if (m) out.used = 100 - parseFloat(m[1].replace(",", "."));
       }
-      m = text.match(/additional tokens[^\n]{0,60}|token tambahan[^\n]{0,60}|[\d.,]+\s*[BMK]?\s*tokens?\s*(left|remaining|tersisa)/i);
-      if (m && !out.extra) out.extra = m[0].trim().slice(0, 80);
+      m = text.match(/additional tokens[\s\S]{0,30}?([\d][\d.,]*\s*[BMKbmk]?(?:\s*tokens?)?)/i) ||
+          text.match(/token tambahan[\s\S]{0,30}?([\d][\d.,]*\s*[BMKbmk]?(?:\s*tokens?)?)/i);
+      if (m && !out.extra && m[1]) out.extra = "Token tambahan: " + m[1].trim().slice(0, 40);
+      if (!out.extra) {
+        m = text.match(/[\d.,]+\s*[BMK]?\s*tokens?\s*(left|remaining|tersisa)/i);
+        if (m) out.extra = "Token tambahan: " + m[0].trim().slice(0, 40);
+      }
       m = text.match(/(resets?|reset|diperbarui)[^\n]{0,50}/i);
       if (m && !out.reset && /\d/.test(m[0])) out.reset = m[0].trim().slice(0, 80);
     } catch (e) {}
@@ -447,8 +461,45 @@ const DETECTION_JS: &str = r##"
     });
   }
 
+  function titleNameCandidate(raw) {
+    if (typeof raw !== "string") return "";
+    var v = raw.trim().replace(/\s+/g, " ");
+    if (v.length < 2 || v.length > 40) return "";
+    if (!/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’ .\-]*(?:\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’ .\-]*){0,2}$/.test(v)) return "";
+    if (/^(share|close|copy|menu|settings|log ?out|logout|help|info|cancel|save|back|open|more|edit|delete|remove|add|search|chat|home|profile|account|notifications?|download|upload|refresh|reload|invite|upgrade|billing|usage|general|additional tokens|new chat|log in|login|sign in|sign up|pengaturan|akun|profil|beranda|bantuan)$/i.test(v)) return "";
+    if (GENERIC.indexOf(v.toLowerCase()) >= 0) return "";
+    return v;
+  }
+
+  // Kandidat nama dari atribut title (mis. nama profil di sidebar/header).
+  // Disimpan terpisah agar tidak menimpa nama dari JSON/state atau email.
+  function scanTitleAttrs(out) {
+    try {
+      var els = document.querySelectorAll("[title]");
+      var best = "", bestScore = 0;
+      for (var i = 0; i < els.length && i < 400; i++) {
+        var el = els[i];
+        if (!el || !el.getAttribute) continue;
+        if (el.isConnected === false) continue;
+        if (el.offsetParent === null && el.tagName !== "BODY") continue;
+        var cand = titleNameCandidate(el.getAttribute("title"));
+        if (!cand) continue;
+        var score = 1;
+        try {
+          if (el.closest && el.closest(
+            "[class*='avatar' i], [data-testid*='account' i], [data-testid*='user' i], " +
+            "[data-testid*='profile' i], [class*='account' i], [class*='profile' i], " +
+            "[class*='user' i], header, nav, [role='menu'], [class*='sidebar' i]")) score = 2;
+        } catch (e) {}
+        if (score > bestScore) { best = cand; bestScore = score; }
+      }
+      if (best) out.titleName = best;
+    } catch (e) {}
+  }
+
   function scanDom(out) {
     try {
+      scanTitleAttrs(out);
       var areas = document.querySelectorAll(
         "[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
       var texts = [document.title || ""];
@@ -534,6 +585,49 @@ const DETECTION_JS: &str = r##"
 
 
   var settingsAttempts = 0;
+  var settingsDiagSent = false;
+  var extraProbeDone = false;
+  function reportSettingsDiag(phase) {
+    if (settingsDiagSent) return;
+    try {
+      var areas = document.querySelectorAll("[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
+      if (!areas.length) return;
+      var allow = /^(general|usage|umum|penggunaan|additional tokens|token tambahan|billing|subscription|profile|account|appearance|notifications|privacy|security|data controls|connected accounts|language|about|pengaturan|profil|akun|tagihan|langganan)$/i;
+      var titles = [];
+      var area = areas[0];
+      var nodes = area.querySelectorAll ? area.querySelectorAll(
+        "h1,h2,h3,h4,[role='heading'],button,[role='tab'],[role='menuitem'],summary") : [];
+      for (var i = 0; i < nodes.length && i < 200; i++) {
+        var t = String(nodes[i].innerText || nodes[i].textContent || "").trim().replace(/\s+/g, " ");
+        if (t && t.length <= 40 && allow.test(t) && titles.indexOf(t) < 0) titles.push(t);
+      }
+      var bodyText = String(area.innerText || "").slice(0, 40000);
+      settingsDiagSent = true;
+      window.ipc.postMessage(JSON.stringify({ type: "settings_diag", id: ACCOUNT_ID,
+        phase: phase || "", titles: titles.slice(0, 20),
+        extra_section: /additional tokens|token tambahan/i.test(bodyText),
+        elements: nodes.length,
+        scroll_height: area.scrollHeight || 0, client_height: area.clientHeight || 0 }));
+    } catch (e) {}
+  }
+  function scrollSettingsToSections() {
+    try {
+      var areas = document.querySelectorAll("[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
+      for (var i = 0; i < areas.length; i++) {
+        var a = areas[i];
+        if (a.scrollHeight > a.clientHeight) a.scrollTop = a.scrollHeight;
+      }
+      var els = document.querySelectorAll("h1,h2,h3,h4,[role='heading'],button,[role='tab'],summary");
+      for (var j = 0; j < els.length && j < 600; j++) {
+        var t = String(els[j].innerText || "").trim();
+        if (/^additional tokens$|^token tambahan$/i.test(t) && els[j].scrollIntoView) {
+          els[j].scrollIntoView({ block: "center" });
+          break;
+        }
+      }
+      try { window.dispatchEvent(new Event("scroll")); } catch (e) {}
+    } catch (e) {}
+  }
   function findClickable(pattern) {
     var els = document.querySelectorAll("button, [role='button'], a");
     for (var i = 0; i < els.length; i++) {
@@ -561,8 +655,11 @@ const DETECTION_JS: &str = r##"
     // supaya klik otomatis tidak bertabrakan dengan panel Settings.
     if (AA_ENABLED && document.querySelector(
           '[data-hatch-approval-primary-action="true"], [role="menuitem"]')) return;
-    if (netUsage.used >= 0 && (netIdentity.name || netIdentity.username)) return;
+    if (netUsage.used >= 0 && (netIdentity.name || netIdentity.username)) {
+      if (netUsage.extra || extraProbeDone) return;
+    }
     if (detectStatus(!!(netIdentity.email || netIdentity.username)) !== "login") return;
+    if (netUsage.used >= 0 && !netUsage.extra) extraProbeDone = true;
     settingsAttempts++;
     extraDebug.push("buttons=" + buttonLabels().join("~"));
     var btn = findClickable(/settings|pengaturan/i) ||
@@ -577,13 +674,22 @@ const DETECTION_JS: &str = r##"
       var general = findClickable(/general|usage|umum|penggunaan/i);
       if (general) general.click();
       setTimeout(function () {
-        scan(true);
-        // Tutup lagi panel Settings yang kita buka.
-        var close = findClickable(/^(close|tutup|done|selesai)$/i);
-        if (close) close.click();
-        else document.dispatchEvent(new KeyboardEvent("keydown",
-          { key: "Escape", bubbles: true }));
-        setTimeout(function () { scan(false); }, 600);
+        // Section seperti "Additional tokens" bisa lazy-load saat di-scroll;
+        // gulir dulu dan beri waktu render sebelum memindai/menutup panel.
+        scrollSettingsToSections();
+        setTimeout(function () {
+          scrollSettingsToSections();
+          setTimeout(function () {
+            reportSettingsDiag("after-scroll");
+            scan(true);
+            // Tutup lagi panel Settings yang kita buka.
+            var close = findClickable(/^(close|tutup|done|selesai)$/i);
+            if (close) close.click();
+            else document.dispatchEvent(new KeyboardEvent("keydown",
+              { key: "Escape", bubbles: true }));
+            setTimeout(function () { scan(false); }, 600);
+          }, 900);
+        }, 700);
       }, 1200);
     }, 1000);
   }
@@ -607,6 +713,7 @@ const DETECTION_JS: &str = r##"
       if (netIdentity.email && !out.email) out.email = netIdentity.email;
       if (netIdentity.name && !out.name) out.name = netIdentity.name;
       if (!out.name && netIdentity.username) out.name = netIdentity.username;
+      if (!out.name && out.titleName) out.name = out.titleName;
       if (!out.name && out.email) out.name = nameFromEmail(out.email);
       var usage = { plan: netUsage.plan, used: netUsage.used,
                     reset: netUsage.reset, extra: netUsage.extra };
@@ -2561,6 +2668,38 @@ impl App {
                     self.push_state();
                 }
             }
+            Some("settings_diag") => {
+                // Diagnostik non-invasif: hanya judul section yang diizinkan,
+                // tanpa nilai token/rahasia apa pun.
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let phase = msg["phase"].as_str().unwrap_or("").chars().take(30).collect::<String>();
+                let titles = msg["titles"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .take(20)
+                            .map(|t| t.chars().take(40).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let extra_visible = msg["extra_section"].as_bool().unwrap_or(false);
+                let elements = msg["elements"].as_u64().unwrap_or(0);
+                let scroll_h = msg["scroll_height"].as_u64().unwrap_or(0);
+                let client_h = msg["client_height"].as_u64().unwrap_or(0);
+                let label = self
+                    .store
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                self.log_proxy(&format!(
+                    "Settings {label} ({phase}): sections=[{titles}] additional_tokens={} elems={elements} scroll={scroll_h}/{client_h}",
+                    if extra_visible { "terlihat" } else { "tidak terlihat" }
+                ));
+            }
             Some("refresh") => {
                 // Minta semua webview akun memindai ulang identitasnya.
                 self.request_scans();
@@ -2606,6 +2745,32 @@ impl App {
     }
 }
 
+/// Ikon jendela dari src/assets/app.ico (dipilih ukuran terbesar).
+/// Mengembalikan None bila aset tidak ada / gagal didekode (fallback aman).
+#[cfg(windows)]
+fn load_window_icon() -> Option<tao::window::Icon> {
+    static ICON_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.ico"));
+    if ICON_BYTES.is_empty() {
+        return None;
+    }
+    let dir = ico::IconDir::read(std::io::Cursor::new(ICON_BYTES)).ok()?;
+    let mut best: Option<ico::IconImage> = None;
+    for entry in dir.entries() {
+        if let Ok(img) = entry.decode() {
+            let area = img.width().saturating_mul(img.height());
+            let better = best
+                .as_ref()
+                .map(|b| area > b.width().saturating_mul(b.height()))
+                .unwrap_or(true);
+            if better {
+                best = Some(img);
+            }
+        }
+    }
+    let img = best?;
+    tao::window::Icon::from_rgba(img.rgba_data().to_vec(), img.width(), img.height()).ok()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 4 && args[1] == "--apply-update" {
@@ -2648,10 +2813,16 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
 
-    let window = WindowBuilder::new()
+    #[allow(unused_mut)]
+    let mut window_builder = WindowBuilder::new()
         .with_title("Muse Multi Akun")
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+    #[cfg(windows)]
+    if let Some(icon) = load_window_icon() {
+        window_builder = window_builder.with_window_icon(Some(icon));
+    }
+    let window = window_builder
         .build(&event_loop)
         .expect("gagal membuat window");
 
