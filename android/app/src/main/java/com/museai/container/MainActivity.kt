@@ -533,9 +533,8 @@ class MainActivity : ComponentActivity() {
     private fun installPendingUpdate() {
         val apk = pendingUpdateApk
         if (apk == null || !apk.exists()) {
-            val release = pendingUpdateRelease
-            if (release != null) {
-                updateChecker.downloadAndPrepare(release) { state ->
+            if (pendingUpdateRelease != null) {
+                updateChecker.downloadAndPrepare { state ->
                     updateStatus = state.message
                     updateApkReady = state.apkFile != null
                     pendingUpdateApk = state.apkFile

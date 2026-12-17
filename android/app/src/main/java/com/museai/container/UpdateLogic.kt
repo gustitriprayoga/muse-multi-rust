@@ -13,9 +13,17 @@ data class ReleaseInfo(
     val versionCode: Int?,
     val versionName: String,
     val apkUrl: String?,
+    val apkSizeBytes: Long?,
     val sha256: String?,
     val notes: String
-)
+) {
+    fun sizeLabel(): String {
+        val bytes = apkSizeBytes ?: return ""
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+}
 
 /**
  * Logika murni update APK: bisa diuji tanpa Android/network.
@@ -25,6 +33,11 @@ data class ReleaseInfo(
 object UpdateLogic {
 
     /** Cek hanya dipicu tombol; tidak ada throttle waktu atau pengecekan otomatis. */
+    const val RATE_LIMIT_MESSAGE = "Batas cek versi tercapai, coba lagi nanti."
+
+    fun isRateLimited(status: Int, remainingHeader: String?): Boolean =
+        status == 403 || status == 429 || remainingHeader == "0"
+
     fun decide(
         installedCode: Int,
         latestCode: Int?,
@@ -70,6 +83,7 @@ object UpdateLogic {
             val assets = obj.optJSONArray("assets")
             var apkUrl: String? = null
             var apkName = ""
+            var apkSize: Long? = null
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
@@ -78,6 +92,7 @@ object UpdateLogic {
                     if (apkUrl == null || assetName.contains("android", ignoreCase = true)) {
                         apkUrl = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() }
                         apkName = assetName
+                        apkSize = asset.optLong("size", 0L).takeIf { it > 0L }
                         if (assetName.contains("android", ignoreCase = true)) break
                     }
                 }
@@ -92,6 +107,7 @@ object UpdateLogic {
                 versionCode = code,
                 versionName = versionName,
                 apkUrl = apkUrl,
+                apkSizeBytes = apkSize,
                 sha256 = sha256FromText(body),
                 notes = body
             )

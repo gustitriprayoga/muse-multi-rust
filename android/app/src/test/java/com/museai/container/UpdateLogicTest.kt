@@ -63,6 +63,26 @@ class UpdateLogicTest {
     }
 
     @Test
+    fun rateLimitStatusesAreDetected() {
+        assertTrue(UpdateLogic.isRateLimited(403, null))
+        assertTrue(UpdateLogic.isRateLimited(429, null))
+        assertTrue(UpdateLogic.isRateLimited(200, "0"))
+        org.junit.Assert.assertFalse(UpdateLogic.isRateLimited(200, "42"))
+        assertEquals("Batas cek versi tercapai, coba lagi nanti.", UpdateLogic.RATE_LIMIT_MESSAGE)
+    }
+
+    @Test
+    fun assetSizeIsRenderedForUi() {
+        val json = """
+            {"tag_name":"v1.9.2","body":"versionCode 20","assets":[
+              {"name":"muse-multi-akun-android-vc20.apk","size":16777216,"browser_download_url":"https://e.test/a.apk"}]}
+        """.trimIndent()
+        val release = UpdateLogic.parseRelease(json)
+        assertEquals("16.0 MB", release?.sizeLabel())
+        assertEquals(20, release?.versionCode)
+    }
+
+    @Test
     fun checksumIsOptional() {
         val json = """
             {"tag_name":"v1.9.3","assets":[{"name":"x.apk","browser_download_url":"https://e.test/x.apk"}]}

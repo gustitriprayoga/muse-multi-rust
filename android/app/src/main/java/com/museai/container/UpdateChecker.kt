@@ -1,15 +1,10 @@
 package com.museai.container
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.net.HttpURLConnection
@@ -25,6 +20,20 @@ import java.security.MessageDigest
 class UpdateChecker(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    init {
+        cleanupInstalledCache()
+    }
+
+    /** Setelah versi terpasang, file APK cache lama tidak diperlukan lagi. */
+    fun cleanupInstalledCache() {
+        val installed = installedVersionCode()
+        val downloaded = prefs.getInt(KEY_DOWNLOADED_CODE, 0)
+        if (downloaded in 1..installed) {
+            updatesDir().listFiles()?.forEach { it.delete() }
+            prefs.edit().remove(KEY_DOWNLOADED_CODE).remove(KEY_AVAILABLE_VERSION).remove(KEY_AVAILABLE_CODE).apply()
+        }
+    }
 
     data class State(
         val checking: Boolean = false,
@@ -53,14 +62,17 @@ class UpdateChecker(context: Context) {
             val state = runCatching { fetchAndDecide() }.getOrElse { err ->
                 State(checking = false, message = "Cek update gagal: ${err.message ?: "tidak diketahui"}", failed = true)
             }
-            if (state.apkFile != null) notifyAvailable(state)
             android.os.Handler(appContext.mainLooper).post { onState(state) }
         }.apply { isDaemon = true }.start()
     }
 
-    private fun fetchAndDecide(): State {
-        val installed = installedVersionCode()
-        val downloadedCode = prefs.getInt(KEY_DOWNLOADED_CODE, 0)
+    private data class ReleaseResponse(
+        val status: Int,
+        val body: String?,
+        val rateRemaining: String?
+    )
+
+    private fun fetchReleaseResponse(): ReleaseResponse {
         val conn = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12000
             readTimeout = 15000
@@ -70,85 +82,121 @@ class UpdateChecker(context: Context) {
         }
         try {
             val status = conn.responseCode
-            if (status == 403 || status == 429 || conn.getHeaderField("X-RateLimit-Remaining") == "0") {
-                return State(
-                    checking = false,
-                    message = "Batas cek GitHub tercapai. Coba lagi nanti.",
-                    failed = true
-                )
+            val remaining = conn.getHeaderField("X-RateLimit-Remaining")
+            val body = if (status in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                null
             }
-            if (status !in 200..299) {
-                return State(checking = false, message = "GitHub membalas HTTP $status.", failed = true)
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val release = UpdateLogic.parseRelease(body)
-                ?: return State(checking = false, message = "Format rilis tidak dikenali.", failed = true)
-            prefs.edit()
-                .putString(KEY_AVAILABLE_VERSION, release.versionName)
-                .putInt(KEY_AVAILABLE_CODE, release.versionCode ?: 0)
-                .apply()
-
-            if (release.versionCode == null) {
-                return State(
-                    checking = false,
-                    availableVersion = release.versionName,
-                    message = "Rilis ${release.versionName} tersedia, tetapi versionCode tidak terbaca. Unduh manual dari GitHub.",
-                    failed = true
-                )
-            }
-            val decision = UpdateLogic.decide(
-                installedCode = installed,
-                latestCode = release.versionCode,
-                downloadedCode = downloadedCode,
-                online = true
-            )
-            return when (decision) {
-                UpdateDecision.UP_TO_DATE -> State(
-                    checking = false,
-                    availableVersion = release.versionName,
-                    availableCode = release.versionCode,
-                    message = "Sudah versi terbaru."
-                )
-                UpdateDecision.OFFLINE -> State(checking = false, message = "Tidak ada koneksi.", failed = true)
-                UpdateDecision.ALREADY_DOWNLOADED -> {
-                    val existing = downloadedFile(downloadedCode)
-                    if (existing.exists()) {
-                        State(
-                            checking = false,
-                            availableVersion = release.versionName,
-                            availableCode = release.versionCode,
-                            apkFile = existing,
-                            message = "Update ${release.versionName} sudah terunduh."
-                        )
-                    } else {
-                        State(
-                            checking = false,
-                            availableVersion = release.versionName,
-                            availableCode = release.versionCode,
-                            pendingRelease = release,
-                            message = "Update ${release.versionName} tersedia. Tekan Unduh & Pasang."
-                        )
-                    }
-                }
-                UpdateDecision.DOWNLOAD -> State(
-                    checking = false,
-                    availableVersion = release.versionName,
-                    availableCode = release.versionCode,
-                    pendingRelease = release,
-                    message = "Update ${release.versionName} tersedia. Tekan Unduh & Pasang."
-                )
-            }
+            return ReleaseResponse(status, body, remaining)
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Dipicu tombol Unduh & Pasang: unduh sekali, verifikasi SHA256, siap dipasang. */
-    fun downloadAndPrepare(release: ReleaseInfo, onState: (State) -> Unit = {}) {
-        onState(State(checking = true, message = "Mengunduh update…"))
+    private fun fetchAndDecide(): State {
+        val installed = installedVersionCode()
+        val downloadedCode = prefs.getInt(KEY_DOWNLOADED_CODE, 0)
+        val response = fetchReleaseResponse()
+        if (UpdateLogic.isRateLimited(response.status, response.rateRemaining)) {
+            return State(checking = false, message = UpdateLogic.RATE_LIMIT_MESSAGE, failed = true)
+        }
+        if (response.status !in 200..299) {
+            return State(checking = false, message = "GitHub membalas HTTP ${response.status}.", failed = true)
+        }
+        val release = UpdateLogic.parseRelease(response.body)
+            ?: return State(checking = false, message = "Format rilis tidak dikenali.", failed = true)
+        prefs.edit()
+            .putString(KEY_AVAILABLE_VERSION, release.versionName)
+            .putInt(KEY_AVAILABLE_CODE, release.versionCode ?: 0)
+            .apply()
+
+        if (release.versionCode == null) {
+            return State(
+                checking = false,
+                availableVersion = release.versionName,
+                message = "Rilis ${release.versionName} tersedia, tetapi versionCode tidak terbaca. Unduh manual dari GitHub.",
+                failed = true
+            )
+        }
+        val decision = UpdateLogic.decide(
+            installedCode = installed,
+            latestCode = release.versionCode,
+            downloadedCode = downloadedCode,
+            online = true
+        )
+        return when (decision) {
+            UpdateDecision.UP_TO_DATE -> State(
+                checking = false,
+                availableVersion = release.versionName,
+                availableCode = release.versionCode,
+                message = "Sudah versi terbaru."
+            )
+            UpdateDecision.OFFLINE -> State(checking = false, message = "Tidak ada koneksi.", failed = true)
+            UpdateDecision.ALREADY_DOWNLOADED -> {
+                val existing = downloadedFile(downloadedCode)
+                if (existing.exists()) {
+                    State(
+                        checking = false,
+                        availableVersion = release.versionName,
+                        availableCode = release.versionCode,
+                        apkFile = existing,
+                        message = "Update ${release.versionName} sudah terunduh."
+                    )
+                } else {
+                    State(
+                        checking = false,
+                        availableVersion = release.versionName,
+                        availableCode = release.versionCode,
+                        pendingRelease = release,
+                        message = updateAvailableMessage(release)
+                    )
+                }
+            }
+            UpdateDecision.DOWNLOAD -> State(
+                checking = false,
+                availableVersion = release.versionName,
+                availableCode = release.versionCode,
+                pendingRelease = release,
+                message = updateAvailableMessage(release)
+            )
+        }
+    }
+
+    private fun updateAvailableMessage(release: ReleaseInfo): String {
+        val size = release.sizeLabel()
+        val suffix = if (size.isNotEmpty()) " ($size)" else ""
+        return "Update tersedia ${release.versionName}$suffix. Tekan Unduh & Pasang."
+    }
+
+    /** Dipicu tombol Unduh & Pasang: sinkron ke rilis terbaru, unduh sekali, verifikasi SHA256. */
+    fun downloadAndPrepare(onState: (State) -> Unit = {}) {
+        onState(State(checking = true, message = "Menyiapkan unduhan…"))
         Thread {
             val state = runCatching {
-                download(release, installedVersionCode(), prefs.getInt(KEY_DOWNLOADED_CODE, 0))
+                val response = fetchReleaseResponse()
+                when {
+                    UpdateLogic.isRateLimited(response.status, response.rateRemaining) ->
+                        State(checking = false, message = UpdateLogic.RATE_LIMIT_MESSAGE, failed = true)
+                    response.status !in 200..299 ->
+                        State(checking = false, message = "GitHub membalas HTTP ${response.status}.", failed = true)
+                    else -> {
+                        val release = UpdateLogic.parseRelease(response.body)
+                        when {
+                            release == null ->
+                                State(checking = false, message = "Format rilis tidak dikenali.", failed = true)
+                            release.versionCode == null ->
+                                State(checking = false, message = "versionCode rilis tidak terbaca.", failed = true)
+                            release.versionCode <= installedVersionCode() ->
+                                State(checking = false, message = "Sudah versi terbaru.")
+                            else -> download(
+                                release,
+                                installedVersionCode(),
+                                prefs.getInt(KEY_DOWNLOADED_CODE, 0)
+                            )
+                        }
+                    }
+                }
             }.getOrElse { err ->
                 State(checking = false, message = "Unduh gagal: ${err.message ?: "tidak diketahui"}", failed = true)
             }
@@ -161,18 +209,20 @@ class UpdateChecker(context: Context) {
             ?: return State(checking = false, message = "Rilis tidak menyertakan APK.", failed = true)
         val code = release.versionCode ?: return State(checking = false, message = "versionCode rilis tidak terbaca.", failed = true)
         if (code <= installed) return State(checking = false, message = "Sudah versi terbaru.")
-        if (code == downloadedCode && downloadedFile(code).exists()) {
+        val target = downloadedFile(code)
+        val expectedExisting = release.sha256
+        if (target.exists() && (expectedExisting == null || sha256(target).equals(expectedExisting, ignoreCase = true))) {
+            prefs.edit().putInt(KEY_DOWNLOADED_CODE, code).apply()
             return State(
                 checking = false,
                 availableVersion = release.versionName,
                 availableCode = code,
-                apkFile = downloadedFile(code),
-                message = "Update ${release.versionName} sudah terunduh."
+                apkFile = target,
+                message = "Update ${release.versionName} sudah ada di cache."
             )
         }
 
         purgeOldFiles(keepCode = code)
-        val target = downloadedFile(code)
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.part")
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -253,39 +303,6 @@ class UpdateChecker(context: Context) {
         appContext.startActivity(intent)
     }
 
-    private fun notifyAvailable(state: State) {
-        if (state.apkFile == null) return
-        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Update APK", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "Pemberitahuan versi APK baru yang siap dipasang"
-                }
-            )
-        }
-        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.updates", state.apkFile)
-        val install = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val pending = PendingIntent.getActivity(
-            appContext,
-            7001,
-            install,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = NotificationCompat.Builder(appContext, CHANNEL)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Update tersedia ${state.availableVersion}")
-            .setContentText("Ketuk untuk memasang APK baru.")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .setContentIntent(pending)
-            .build()
-        runCatching { NotificationManagerCompat.from(appContext).notify(7001, notification) }
-    }
-
     private fun canInstallUnknownApps(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
             appContext.packageManager.canRequestPackageInstalls()
@@ -299,6 +316,5 @@ class UpdateChecker(context: Context) {
         private const val KEY_DOWNLOADED_CODE = "downloadedVersionCode"
         private const val KEY_AVAILABLE_VERSION = "availableVersionName"
         private const val KEY_AVAILABLE_CODE = "availableVersionCode"
-        private const val CHANNEL = "muse_app_updates"
     }
 }
