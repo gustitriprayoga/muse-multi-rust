@@ -1,7 +1,6 @@
 package com.museai.container.ui
 
 import com.museai.container.AutoApproveLogEntry
-import com.museai.container.AutoProxy
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -83,8 +82,6 @@ import java.util.Locale
 @Composable
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,
-    groups: List<WorkspaceGroup>,
-    relayLog: List<String>,
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
@@ -101,22 +98,11 @@ fun AccountSwitcherScreen(
     onDeleteAccount: (MuseAccount) -> Unit,
     onCloseWarmTab: (MuseAccount) -> Unit,
     onCloseAllWarmTabs: () -> Unit,
-    onCreateGroup: (List<String>) -> Unit,
-    onToggleGroupMember: (String, String) -> Unit,
-    onToggleGroupRelay: (String) -> Unit,
-    onDeleteGroup: (String) -> Unit,
-    roomMessages: Map<String, List<ChatMessage>> = emptyMap(),
-    onSendRoomMessage: ((roomId: String, recipientId: String?, text: String) -> Unit)? = null,
     proxySettings: ProxySettings = ProxySettings(),
     onSaveProxySettings: (ProxySettings) -> Unit = {},
-    onUseAutoProxy: () -> Unit = {},
     proxyTestResult: String? = null,
     proxyTestInProgress: Boolean = false,
     onRequestProxyTest: () -> Unit = {},
-    roomRelayNotices: Map<String, String> = emptyMap(),
-    onWarmRoomMembers: (List<String>) -> Unit = {},
-    roomSendStatus: Map<String, AccountSendStatus> = emptyMap(),
-    accountRegions: Map<String, RegionInfo> = emptyMap(),
     autoApproveEnabled: Boolean = false,
     autoApproveLog: List<AutoApproveLogEntry> = emptyList(),
     onToggleAutoApprove: (Boolean) -> Unit = {},
@@ -136,17 +122,6 @@ fun AccountSwitcherScreen(
     var renamingAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var resettingAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var deletingAccount by remember { mutableStateOf<MuseAccount?>(null) }
-    var activeChatRoom by remember { mutableStateOf<GroupRoom?>(null) }
-
-    // Bug 2: tombol Grup di navbar langsung membuka room default (tanpa layar setup).
-    LaunchedEffect(selectedHomeTab) {
-        if (selectedHomeTab == HomeTab.GROUP && activeChatRoom == null) {
-            defaultRoomForNav(accounts, groups)?.let { room ->
-                activeChatRoom = room
-                onWarmRoomMembers(room.memberIds)
-            }
-        }
-    }
 
     MonitorCanvasBackground(modifier = modifier) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -204,25 +179,9 @@ fun AccountSwitcherScreen(
                         onResetSession = { resettingAccount = it }
                     )
 
-                    HomeTab.GROUP -> GroupPage(
-                        accounts = accounts,
-                        groups = groups,
-                        relayLog = relayLog,
-                        onOpenAccount = onOpenAccount,
-                        onCreateGroup = onCreateGroup,
-                        onToggleGroupMember = onToggleGroupMember,
-                        onToggleGroupRelay = onToggleGroupRelay,
-                        onDeleteGroup = onDeleteGroup,
-                        onOpenRoom = { room ->
-                            activeChatRoom = room
-                            onWarmRoomMembers(room.memberIds)
-                        }
-                    )
-
                     HomeTab.NETWORK -> NetworkProxyPage(
                         settings = proxySettings,
                         onSave = onSaveProxySettings,
-                        onUseAuto = onUseAutoProxy,
                         testResult = proxyTestResult,
                         testInProgress = proxyTestInProgress,
                         onRequestTest = onRequestProxyTest
@@ -256,7 +215,6 @@ fun AccountSwitcherScreen(
                         selectedTab = selectedHomeTab,
                         accountsCount = accounts.size,
                         warmCount = warmAccountIds.size,
-                        groupCount = groups.size,
                         museOnline = telemetry.museOnline,
                         onTabSelected = onHomeTabSelected,
                         modifier = Modifier.weight(1f)
@@ -295,23 +253,6 @@ fun AccountSwitcherScreen(
                 }
             }
 
-            activeChatRoom?.let { room ->
-                ChatRoomScreen(
-                    room = room,
-                    accounts = accounts,
-                    messages = roomMessages[room.id] ?: emptyList(),
-                    warmAccountIds = warmAccountIds,
-                    sendStatus = roomSendStatus,
-                    regions = accountRegions,
-                    proxyDirect = (proxySettings.mode != ProxyMode.AUTO && !proxySettings.enabled) ||
-                        (proxySettings.mode == ProxyMode.AUTO && AutoProxy.directMode),
-                    relayNotice = roomRelayNotices[room.id],
-                    onBack = { activeChatRoom = null },
-                    onSend = { recipientId, text -> onSendRoomMessage?.invoke(room.id, recipientId, text) },
-                    onToggleMember = { accountId -> onToggleGroupMember(room.id, accountId) },
-                    onWarmMembers = { onWarmRoomMembers(room.memberIds) }
-                )
-            }
         }
     }
 
@@ -677,7 +618,6 @@ private fun MobileFloatingNavDock(
     selectedTab: HomeTab,
     accountsCount: Int,
     warmCount: Int,
-    groupCount: Int,
     museOnline: Boolean?,
     onTabSelected: (HomeTab) -> Unit,
     modifier: Modifier = Modifier
@@ -705,7 +645,6 @@ private fun MobileFloatingNavDock(
                         null -> null
                     }
                     HomeTab.SESSIONS -> Icons.Rounded.Memory to if (warmCount > 0) "$warmCount" else null
-                    HomeTab.GROUP -> Icons.Rounded.Group to if (groupCount > 0) "$groupCount" else null
                     HomeTab.NETWORK -> Icons.Rounded.Public to null
                 }
 
@@ -1870,24 +1809,4 @@ internal fun formatBytes(bytes: Long): String {
         mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
         else -> String.format(Locale.US, "%.0f KB", kb)
     }
-}
-
-/**
- * Room default untuk tombol Grup di navbar: grup pertama yang anggotanya valid,
- * atau room console berisi semua akun bila belum ada grup.
- */
-private fun defaultRoomForNav(
-    accounts: List<MuseAccount>,
-    groups: List<WorkspaceGroup>
-): GroupRoom? {
-    if (accounts.isEmpty()) return null
-    val accountIds = accounts.map { it.id }.toSet()
-    groups.firstOrNull { group -> group.memberIds.count { it in accountIds } >= 2 }?.let { group ->
-        return GroupRoom(id = group.id, name = group.name, memberIds = group.memberIds.filter { it in accountIds })
-    }
-    return GroupRoom(
-        id = "console",
-        name = "UTI Bridge • Console",
-        memberIds = accounts.map { it.id }
-    )
 }

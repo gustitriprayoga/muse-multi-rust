@@ -42,25 +42,18 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.museai.container.ui.AccountFilter
-import com.museai.container.ui.AccountSendStatus
 import com.museai.container.ui.AccountStatus
 import com.museai.container.ui.AccountSwitcherScreen
 import com.museai.container.ui.AddAccountSheet
-import com.museai.container.ui.ChatMessage
 import com.museai.container.ui.DailyActivityPoint
-import com.museai.container.ui.GroupRoutingMode
 import com.museai.container.ui.HomeTab
 import com.museai.container.ui.HomeTelemetry
-import com.museai.container.ui.MessageSender
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
 import com.museai.container.ui.MentionSuggestionBar
 import com.museai.container.ui.MuseVaultTheme
-import com.museai.container.ui.ProxyMode
 import com.museai.container.ui.ProxySettings
-import com.museai.container.ui.RegionInfo
 import com.museai.container.ui.WebViewWorkspaceScreen
-import com.museai.container.ui.WorkspaceGroup
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -161,16 +154,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private var accounts by mutableStateOf<List<MuseAccount>>(emptyList())
-    private var groups by mutableStateOf<List<WorkspaceGroup>>(emptyList())
-    private var relayLog by mutableStateOf<List<String>>(emptyList())
-    private var roomMessages by mutableStateOf<List<ChatMessage>>(emptyList())
     private var proxySettings by mutableStateOf(ProxySettings())
     private var autoApproveEnabled by mutableStateOf(false)
     private var autoApproveLog by mutableStateOf<List<AutoApproveLogEntry>>(emptyList())
     private var keepAliveEnabled by mutableStateOf(true)
     private var mentionSuggestions by mutableStateOf<List<MuseAccount>>(emptyList())
-    private val relayEchoGuard = mutableMapOf<String, Long>()
-    private val relayDedupe = mutableMapOf<String, Long>()
     private var selectedHomeTab by mutableStateOf(HomeTab.ACCOUNTS)
     private var selectedFilter by mutableStateOf(AccountFilter.ALL)
     private var activeAccountId by mutableStateOf<String?>(null)
@@ -188,21 +176,11 @@ class MainActivity : ComponentActivity() {
     private var proxyTestResult by mutableStateOf<String?>(null)
     private var proxyTestInProgress by mutableStateOf(false)
 
-    // Bug 2: kontainer tersembunyi untuk warm WebView anggota room + notifikasi relay per room.
-    private var hiddenWarmContainer: FrameLayout? = null
-    private var roomRelayNotices by mutableStateOf<Map<String, String>>(emptyMap())
-
-    // Bug 1 & 3: status kesiapan nyata per akun + region terukur per akun.
-    private var roomSendStatus by mutableStateOf<Map<String, AccountSendStatus>>(emptyMap())
-    private val activeBroadcastRooms = mutableSetOf<String>()
-    private val roomReplyCounts = mutableMapOf<String, MutableMap<String, Int>>()
     private lateinit var updateChecker: UpdateChecker
     private var updateStatus by mutableStateOf("")
     private var updateApkReady by mutableStateOf(false)
     private var pendingUpdateApk: File? = null
     private var pendingUpdateRelease: ReleaseInfo? = null
-    private var accountRegions by mutableStateOf<Map<String, RegionInfo>>(emptyMap())
-    private val regionApplied = mutableSetOf<String>()
 
     // Dev-only: paksa profil region tanpa butuh exit IP region tsb.
     // Dipakai menguji wiring TZ/locale/Accept-Language ke dalam WebView:
@@ -230,21 +208,17 @@ class MainActivity : ComponentActivity() {
         telemetryCollector = TelemetryCollector(this)
         updateChecker = UpdateChecker(this)
         accounts = accountRepository.loadAccounts()
-        groups = accountRepository.loadGroups()
-        roomMessages = accountRepository.loadMessages().map { it.copy(text = cleanDisplayText(it.text)) }
         proxySettings = accountRepository.loadProxySettings()
         autoApproveEnabled = accountRepository.loadAutoApproveEnabled()
         autoApproveLog = accountRepository.loadAutoApproveLog()
         keepAliveEnabled = accountRepository.loadKeepAliveEnabled()
         webViewManager.setAutoApproveEnabled(autoApproveEnabled)
         webViewManager.onAutoApproveEvent = ::handleAutoApproveEvent
-        webViewManager.onRelayDiagnostic = { detail ->
-            appendRelayLog("Diagnostik WebView: $detail")
-        }
-        AutoProxy.start(this)
         if (intent?.getBooleanExtra("forceDirect", false) == true) {
             // Dev: matikan proxy agar uji TZ/locale tidak bergantung exit IP region.
-            AutoProxy.useManual(ProxySettings(enabled = false))
+            proxySettings = proxySettings.copy(enabled = false)
+            accountRepository.saveProxySettings(proxySettings)
+            AppProxy.clear()
         }
         dailyActivity = accountRepository.loadRecentDailyActivity()
         MuseNotificationHelper.ensureChannels(this)
@@ -285,16 +259,12 @@ class MainActivity : ComponentActivity() {
                 if (activeAccount == null) {
                     AccountSwitcherScreen(
                         accounts = accounts,
-                        groups = groups,
-                        relayLog = relayLog,
                         selectedHomeTab = selectedHomeTab,
                         selectedFilter = selectedFilter,
                         telemetry = telemetry,
                         dailyActivity = dailyActivity,
                         warmAccountIds = warmAccountIds,
                         cookieAccountIds = cookieAccountIds,
-                        roomSendStatus = roomSendStatus,
-                        accountRegions = accountRegions,
                         onHomeTabSelected = { selectedHomeTab = it },
                         onFilterSelected = { selectedFilter = it },
                         onRefreshTelemetry = { refreshTelemetry(probeNetwork = true, checkCookies = true) },
@@ -305,32 +275,14 @@ class MainActivity : ComponentActivity() {
                         onDeleteAccount = { target -> deleteAccount(target) },
                         onCloseWarmTab = { target -> closeWarmTab(target) },
                         onCloseAllWarmTabs = { closeAllWarmTabs() },
-                        onCreateGroup = { memberIds -> createGroup(memberIds) },
-                        onToggleGroupMember = { groupId, accountId -> toggleGroupMember(groupId, accountId) },
-                        onToggleGroupRelay = { groupId -> toggleGroupRelay(groupId) },
-                        onDeleteGroup = { groupId -> deleteGroup(groupId) },
-                        roomMessages = roomMessages.groupBy { it.roomId },
-                        onSendRoomMessage = { roomId, recipientId, text ->
-                            sendRoomMessage(roomId, recipientId, text)
-                        },
                         proxySettings = proxySettings,
                         onSaveProxySettings = { settings ->
-                            val manual = settings.copy(mode = ProxyMode.MANUAL)
-                            proxySettings = manual
-                            accountRepository.saveProxySettings(manual)
-                            AutoProxy.useManual(manual)
-                        },
-                        onUseAutoProxy = {
-                            val auto = proxySettings.copy(mode = ProxyMode.AUTO)
-                            proxySettings = auto
-                            accountRepository.saveProxySettings(auto)
-                            AutoProxy.useAuto(this)
+                            proxySettings = settings
+                            accountRepository.saveProxySettings(settings)
                         },
                         proxyTestResult = proxyTestResult,
                         proxyTestInProgress = proxyTestInProgress,
                         onRequestProxyTest = { runProxyIpTest() },
-                        roomRelayNotices = roomRelayNotices,
-                        onWarmRoomMembers = { memberIds -> warmRoomMembers(memberIds) },
                         autoApproveEnabled = autoApproveEnabled,
                         autoApproveLog = autoApproveLog,
                         onToggleAutoApprove = { enabled ->
@@ -581,7 +533,7 @@ class MainActivity : ComponentActivity() {
         refreshTelemetry(probeNetwork = true, checkCookies = true)
     }
 
-    /** Buat/ambil WebView akun beserta semua callback event. Dipakai oleh workspace dan auto-warm room. */
+    /** Buat/ambil WebView akun beserta semua callback event. */
     private fun obtainWebView(
         context: Context,
         account: MuseAccount,
@@ -602,7 +554,7 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onIncomingMessage = { text -> handleIncomingMessage(account.id, text) },
-            onOutgoingMessage = { text -> handleOutgoingMessage(account.id, text) },
+            onOutgoingMessage = { },
             onMentionQuery = { active, query -> updateMentionSuggestions(account.id, active, query) },
             onApprovalsUpdated = { count ->
                 updateAccountField(account.id) { it.copy(pendingApprovalsCount = count) }
@@ -643,85 +595,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /** Kontainer transparan di level Activity agar WebView warm tetap hidup tanpa whitening Compose.
-     *  Ukuran penuh (bukan 1x1) supaya halaman Muse benar-benar ter-layout dan composer punya ukuran;
-     *  alpha 0 + anak INVISIBLE = tidak menggambar, tidak menangkap sentuhan. */
-    private fun warmContainer(): FrameLayout {
-        hiddenWarmContainer?.let { return it }
-        val container = FrameLayout(this).apply {
-            alpha = 0f
-            visibility = View.INVISIBLE
-            isClickable = false
-            isFocusable = false
-        }
-        addContentView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        hiddenWarmContainer = container
-        return container
-    }
-
-    /**
-     * Bug 2 auto-warm: buka semua WebView anggota room yang belum warm supaya injectMessage punya target.
-     * WebView non-aktif di-attach ke kontainer tersembunyi (level Activity) agar halaman + observer tetap jalan.
-     */
-    private fun warmRoomMembers(memberIds: List<String>) {
-        if (memberIds.isEmpty()) return
-        val container = warmContainer()
-        memberIds.forEach { id ->
-            val account = accounts.firstOrNull { it.id == id } ?: return@forEach
-            val existing = webViewManager.peekWebView(id)
-            if (existing == null) {
-                val webView = obtainWebView(this, account) {}
-                webView.visibility = View.VISIBLE
-                container.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
-                    webView.loadUrl(account.targetUrl)
-                }
-            } else if (existing.parent == null) {
-                container.addView(existing, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            }
-        }
-        webViewManager.resumeWarmWebViews()
-        warmAccountIds = webViewManager.warmAccountIds
-        probeRoomMembers(memberIds)
-    }
-
-    /**
-     * Ukur kesiapan nyata (loaded/landing/error) + region (exit IP/country/TZ/locale)
-     * tiap akun dari dalam WebView-nya. Status "siap" hanya bila composer benar-benar ada.
-     */
-    private fun probeRoomMembers(memberIds: List<String>) {
-        val forcedProfile = forceRegionCountry?.let { MuseRegion.profileFor(it) }
-        memberIds.forEach { id ->
-            webViewManager.probeReadiness(id) { status ->
-                roomSendStatus = roomSendStatus + (
-                    id to AccountSendStatus(role = status, label = accountLabel(id))
-                )
-            }
-            if (forcedProfile != null) {
-                // Dev: paksa profil region (mis. US) walau exit IP nyata bukan region itu.
-                webViewManager.applyRegion(id, forcedProfile)
-            }
-            webViewManager.probeRegion(id) { info ->
-                accountRegions = accountRegions + (id to info)
-                val profile = MuseRegion.profileFor(info.country)
-                if (profile != null && info.country != "ID" && regionApplied.add(id)) {
-                    webViewManager.applyRegion(id, profile)
-                }
-            }
-        }
-        if (forcedProfile != null) {
-            // Script region baru saja dievaluasi; baca ulang agar panel menampilkan nilai terpasang.
-            lifecycleScope.launch {
-                delay(900L)
-                memberIds.forEach { id ->
-                    webViewManager.probeRegion(id) { info ->
-                        accountRegions = accountRegions + (id to info)
-                    }
-                }
-            }
-        }
-    }
-
     /** Event Auto Approve dari WebView (bridge JS). Simpan 20 entri terakhir, tanpa kirim ke server. */
     private fun handleAutoApproveEvent(accountId: String, event: org.json.JSONObject) {
         val action = event.optString("action", "")
@@ -739,7 +612,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun plainReason(detail: String): String = when {
-        detail.startsWith("no-composer") -> "room belum terbuka (belum login?)"
+        detail.startsWith("no-composer") -> "composer tidak ditemukan (belum login?)"
         detail == "webview-not-warm" -> "WebView belum siap"
         detail == "not-confirmed" -> "pesan tidak muncul di DOM setelah kirim"
         detail == "empty-result" -> "halaman tidak merespons"
@@ -1043,131 +916,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---- Workspace group relay (prototype) ----
-
-    private fun createGroup(memberIds: List<String>) {
-        if (memberIds.size < 2) return
-        val group = WorkspaceGroup(
-            id = accountRepository.newGroupId(),
-            name = "Grup ${groups.size + 1}",
-            memberIds = memberIds,
-            routingMode = GroupRoutingMode.OFF
-        )
-        groups = groups + group
-        persistGroups()
-        appendRelayLog("Grup dibuat: ${memberIds.size} akun")
-    }
-
-    private fun toggleGroupMember(groupId: String, accountId: String) {
-        groups = groups.map { group ->
-            if (group.id != groupId) return@map group
-            val members = if (accountId in group.memberIds) {
-                group.memberIds - accountId
-            } else {
-                group.memberIds + accountId
-            }
-            group.copy(memberIds = members)
-        }
-        persistGroups()
-    }
-
-    private fun toggleGroupRelay(groupId: String) {
-        groups = groups.map { group ->
-            if (group.id != groupId) return@map group
-            val next = if (group.isRelayEnabled) GroupRoutingMode.OFF else GroupRoutingMode.RELAY
-            appendRelayLog("Grup ${if (next == GroupRoutingMode.RELAY) "terhubung" else "dilepas"}: ${group.name}")
-            group.copy(routingMode = next)
-        }
-        persistGroups()
-    }
-
-    private fun deleteGroup(groupId: String) {
-        groups = groups.filterNot { it.id == groupId }
-        persistGroups()
-    }
-
-    private fun persistGroups() {
-        accountRepository.saveGroups(groups)
-    }
-
     private fun accountLabel(accountId: String): String {
         val account = accounts.firstOrNull { it.id == accountId } ?: return "Muse"
         return account.detectedName?.takeIf { it.isNotBlank() } ?: account.label
     }
 
-    private fun appendRelayLog(message: String) {
-        relayLog = (listOf(message) + relayLog).take(12)
-    }
-
-    private fun handleOutgoingMessage(sourceId: String, text: String) {
-        val clean = cleanDisplayText(text)
-        if (clean.isEmpty()) return
-
-        val now = System.currentTimeMillis()
-
-        // Abaikan pesan yang kita suntikkan sendiri ke WebView (broadcast room).
-        relayEchoGuard.entries.removeAll { now - it.value > ECHO_GUARD_MS }
-        if (relayEchoGuard.containsKey(relayEchoKey(clean))) return
-
-        // Dedupe: keydown capture + DOM fallback bisa melaporkan pesan yang sama.
-        val dedupeKey = "$sourceId:${clean.hashCode()}"
-        val lastSeen = relayDedupe[dedupeKey] ?: 0L
-        if (now - lastSeen < 2500L) return
-        relayDedupe[dedupeKey] = now
-        relayDedupe.entries.removeAll { now - it.value > 15000L }
-
-        // Pesan yang user ketik langsung di composer akun di-mirror ke feed room
-        // (tanpa broadcast ulang; broadcast hanya dari composer room).
-        val memberRooms = roomsForAccount(sourceId)
-        if (memberRooms.isEmpty()) return
-        appendRoomMessages(
-            memberRooms.map { roomId ->
-                ChatMessage(
-                    id = accountRepository.newMessageId(),
-                    roomId = roomId,
-                    senderType = MessageSender.USER,
-                    senderAccountId = sourceId,
-                    text = clean,
-                    tsMillis = now
-                )
-            }
-        )
-    }
-
-    /** Balasan assistant dari satu akun masuk ke feed semua room yang memuat akun itu. */
+    /** Balasan assistant dari satu akun: naikkan unread + notifikasi. Tidak ada mirror room. */
     private fun handleIncomingMessage(accountId: String, text: String) {
         val clean = cleanDisplayText(text)
         if (clean.isEmpty()) return
-        val now = System.currentTimeMillis()
-
-        // Sisi Muse kadang merender ulang pesan kita sebagai balasan ("You: ...").
-        relayEchoGuard.entries.removeAll { now - it.value > ECHO_GUARD_MS }
-        if (relayEchoGuard.containsKey(relayEchoKey(clean))) return
-
-        roomsForAccount(accountId).let { memberRooms ->
-            if (memberRooms.isNotEmpty()) {
-                memberRooms.forEach { roomId ->
-                    val counts = roomReplyCounts.getOrPut(roomId) { mutableMapOf() }
-                    counts[accountId] = (counts[accountId] ?: 0) + 1
-                    if (roomId !in activeBroadcastRooms) {
-                        val summary = counts.entries.joinToString(" · ") { (id, n) -> "${accountLabel(id)}: $n balasan" }
-                        setRoomNotice(roomId, "Balasan per akun — $summary")
-                    }
-                }
-                appendRoomMessages(
-                    memberRooms.map { roomId ->
-                        ChatMessage(
-                            id = accountRepository.newMessageId(),
-                            roomId = roomId,
-                            senderType = MessageSender.MUSE,
-                            senderAccountId = accountId,
-                            text = clean,
-                            tsMillis = now
-                        )
-                    }
-                )
-            }
-        }
 
         if (activeAccountId != accountId) {
             updateAccountField(accountId) { it.copy(unreadCount = it.unreadCount + 1) }
@@ -1176,134 +933,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** User menulis sekali di composer room -> disuntik ke semua anggota (atau satu penerima). */
-    private fun sendRoomMessage(roomId: String, recipientId: String?, text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
-        // Klik ganda / retry cepat tidak boleh mengirim dua kali untuk room yang sama.
-        if (!activeBroadcastRooms.add(roomId)) return
-        val broadcastId = "bc-" + roomId + "-" + System.currentTimeMillis()
-        val memberIds = roomMemberIds(roomId)
-        if (memberIds.isEmpty()) {
-            activeBroadcastRooms.remove(roomId)
-            return
-        }
-        val targetIds = if (recipientId != null && recipientId in memberIds) listOf(recipientId) else memberIds
-        roomReplyCounts[roomId] = mutableMapOf()
-
-        // Jangan diam kalau target belum warm: beri tahu langsung di layar room.
-        val notWarm = targetIds.filter { it !in warmAccountIds }
-        if (notWarm.isNotEmpty()) {
-            warmRoomMembers(targetIds)
-        }
-
-        // Pastikan halaman room terbuka; muat ulang sekali bila belum "loaded".
-        targetIds.forEach { id ->
-            webViewManager.probeReadiness(id) { status ->
-                roomSendStatus = roomSendStatus + (id to AccountSendStatus(role = status, label = accountLabel(id)))
-                if (status == "landing" || status == "error") {
-                    accounts.firstOrNull { it.id == id }?.let { acc ->
-                        webViewManager.reloadAccount(id, acc.targetUrl)
-                        appendRelayLog("${accountLabel(id)}: room belum terbuka, muat ulang sekali")
-                    }
-                }
-            }
-        }
-
-        val now = System.currentTimeMillis()
-        appendRoomMessages(
-            listOf(
-                ChatMessage(
-                    id = accountRepository.newMessageId(),
-                    roomId = roomId,
-                    senderType = MessageSender.USER,
-                    senderAccountId = "",
-                    text = clean,
-                    tsMillis = now
-                )
-            )
-        )
-
-        // Anti-loop: tandai teks yang kita suntikkan agar mirror outgoing tidak menggandakan.
-        relayEchoGuard[relayEchoKey(clean)] = now
-        setRoomNotice(roomId, "Mengirim ke ${targetIds.size} Muse…")
-
-        val outcomes = mutableMapOf<String, String>() // id -> "ok" | alasan
-        lifecycleScope.launch {
-            delay(700L) // beri waktu reload/probe pertama
-            targetIds.forEachIndexed { index, targetId ->
-                if (index > 0) delay(450L)
-                webViewManager.injectMessage(targetId, clean, broadcastId) { ok, detail ->
-                    outcomes[targetId] = if (ok) "ok" else detail
-                    val role = when {
-                        ok -> "send-ok"
-                        detail == "not-confirmed" -> "send-unverified"
-                        else -> "send-fail"
-                    }
-                    roomSendStatus = roomSendStatus + (
-                        targetId to AccountSendStatus(
-                            role = role,
-                            label = accountLabel(targetId),
-                            reason = if (ok || detail == "not-confirmed") "" else plainReason(detail)
-                        )
-                    )
-                    if (outcomes.size == targetIds.size) {
-                        val fails = targetIds.filter { outcomes[it] != "ok" && outcomes[it] != "not-confirmed" }
-                        val unverified = targetIds.filter { outcomes[it] == "not-confirmed" }
-                        val sent = targetIds.size - fails.size - unverified.size
-                        val header = buildString {
-                            append("Terkirim $sent/${targetIds.size}")
-                            if (unverified.isNotEmpty()) append(" · tak-terverifikasi ${unverified.size}")
-                            if (fails.isNotEmpty()) append(" · gagal ${fails.size}")
-                            if (fails.isEmpty() && unverified.isEmpty()) append(" ✓")
-                        }
-                        val perAccount = targetIds.map { id ->
-                            val status = when (outcomes[id]) {
-                                "ok" -> "terkirim"
-                                "not-confirmed" -> "terkirim-tak-terverifikasi"
-                                else -> "GAGAL — ${plainReason(outcomes[id].orEmpty())}"
-                            }
-                            "${accountLabel(id)}: $status"
-                        }
-                        // Satu baris per akun di feed (bukan hanya ringkasan / panel Tune).
-                        setRoomNotice(roomId, (listOf(header) + perAccount).joinToString("\n"))
-                        appendRelayLog("$header — ${perAccount.joinToString("; ")}")
-                        activeBroadcastRooms.remove(roomId)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun setRoomNotice(roomId: String, message: String) {
-        roomRelayNotices = roomRelayNotices + (roomId to message)
-    }
-
-    private fun appendRoomMessages(additions: List<ChatMessage>) {
-        if (additions.isEmpty()) return
-        roomMessages = (roomMessages + additions).takeLast(MAX_ROOM_MESSAGES)
-        accountRepository.saveMessages(roomMessages)
-    }
-
-    private fun roomsForAccount(accountId: String): List<String> =
-        buildList {
-            groups.filter { accountId in it.memberIds }.forEach { add(it.id) }
-            if (accounts.any { it.id == accountId }) add(CONSOLE_ROOM_ID)
-        }
-
-    private fun roomMemberIds(roomId: String): List<String> =
-        when (roomId) {
-            CONSOLE_ROOM_ID -> accounts.map { it.id }
-            else -> groups.firstOrNull { it.id == roomId }?.memberIds ?: emptyList()
-        }
-
     private fun updateMentionSuggestions(accountId: String, active: Boolean, query: String) {
         if (!active || activeAccountId != accountId) {
             if (mentionSuggestions.isNotEmpty()) mentionSuggestions = emptyList()
             return
         }
-        val group = groups.firstOrNull { it.isRelayEnabled && accountId in it.memberIds }
-        val candidateIds = group?.memberIds ?: accounts.map { it.id }
+        val candidateIds = accounts.map { it.id }
         val q = query.lowercase()
         mentionSuggestions = candidateIds
             .filter { it != accountId }
@@ -1320,11 +955,6 @@ class MainActivity : ComponentActivity() {
         mentionSuggestions = emptyList()
     }
 
-    private fun relayEchoKey(message: String): String {
-        val normalized = normalizeEchoText(message)
-        return "${normalized.hashCode()}:${normalized.length}"
-    }
-
     /**
      * Buang prefix yang bocor dari render Muse ("You: ", "User message: ", "Muse: ")
      * agar tidak tampil mentah di bubble chat.
@@ -1333,16 +963,6 @@ class MainActivity : ComponentActivity() {
         message.trim()
             .replace(Regex("^(?:(?:you|user message|user|muse)\\s*:\\s*)+", RegexOption.IGNORE_CASE), "")
             .trim()
-
-    /**
-     * "You: ok" / "User message: Jett" yang di-render ulang Muse harus dianggap
-     * sama dengan teks yang kita suntikkan ("ok" / "Jett").
-     */
-    private fun normalizeEchoText(message: String): String =
-        cleanDisplayText(message)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .lowercase()
 
     private fun updateAccountField(accountId: String, transform: (MuseAccount) -> MuseAccount) {
         val updated = accounts.map { if (it.id == accountId) transform(it) else it }
@@ -1358,9 +978,4 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    companion object {
-        private const val CONSOLE_ROOM_ID = "console"
-        private const val MAX_ROOM_MESSAGES = 300
-        private const val ECHO_GUARD_MS = 20000L
-    }
 }

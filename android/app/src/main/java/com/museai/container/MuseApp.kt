@@ -5,7 +5,11 @@ import android.app.Application
 class MuseApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        // Proxy bawaan dipasang sebelum WebView pertama dibuat (termasuk setelah proses restart).
-        AutoProxy.start(this)
+        // Proxy manual (bila user mengaktifkannya) dipasang sebelum WebView pertama dibuat.
+        // Default mati: tanpa pengaturan proxy, aplikasi memakai koneksi langsung.
+        val settings = AccountRepository(this).loadProxySettings()
+        if (settings.enabled && settings.host.isNotBlank()) {
+            AppProxy.apply(settings)
+        }
     }
 }

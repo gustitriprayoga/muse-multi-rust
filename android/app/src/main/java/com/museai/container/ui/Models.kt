@@ -18,34 +18,19 @@ enum class HomeTab(val label: String) {
     ACCOUNTS("Akun"),
     MONITOR("Monitor"),
     SESSIONS("Sesi"),
-    GROUP("Grup"),
     NETWORK("Jaringan")
 }
-
-enum class GroupRoutingMode(val label: String) {
-    OFF("Nonaktif"),
-    RELAY("Relay aktif")
-}
-
-enum class MessageSender { USER, MUSE }
 
 enum class ProxyType(val label: String) {
     HTTP("HTTP"),
     SOCKS("SOCKS")
 }
 
-enum class ProxyMode(val label: String) {
-    AUTO("Otomatis (bawaan)"),
-    MANUAL("Manual")
-}
-
 /**
  * Konfigurasi proxy LEVEL-APP: berlaku untuk SEMUA WebView/akun sekaligus, bukan per akun.
- * Password disimpan plaintext di SharedPreferences karena EncryptedSharedPreferences tidak
- * ada di dependency saat ini.
+ * Password dienkripsi Android Keystore (ProxySecretStore), bukan plaintext.
  *
- * mode = AUTO: endpoint bawaan dipakai otomatis (tanpa input user), field manual diabaikan.
- * mode = MANUAL: host/port/tipe di bawah dipakai apa adanya.
+ * Default mati dan kosong. Bila tidak diatur, aplikasi memakai koneksi langsung.
  */
 @Immutable
 data class ProxySettings(
@@ -54,38 +39,8 @@ data class ProxySettings(
     val host: String = "",
     val port: String = "",
     val username: String = "",
-    val password: String = "",
-    val mode: ProxyMode = ProxyMode.AUTO
+    val password: String = ""
 )
-
-/** Kontrak data Group Chat Room (disepakati dengan NEXUS, jangan diubah sepihak). */
-@Immutable
-data class GroupRoom(
-    val id: String,
-    val name: String,
-    val memberIds: List<String> = emptyList()
-)
-
-@Immutable
-data class ChatMessage(
-    val id: String,
-    val roomId: String,
-    val senderType: MessageSender,
-    val senderAccountId: String,
-    val text: String,
-    val tsMillis: Long
-)
-
-@Immutable
-data class WorkspaceGroup(
-    val id: String,
-    val name: String,
-    val memberIds: List<String> = emptyList(),
-    val routingMode: GroupRoutingMode = GroupRoutingMode.OFF
-) {
-    val isRelayEnabled: Boolean
-        get() = routingMode == GroupRoutingMode.RELAY
-}
 
 enum class AccentPreset(
     val id: String,
@@ -145,15 +100,7 @@ data class RegionInfo(
     val locale: String = ""
 )
 
-/** Status kesiapan nyata akun untuk kirim pesan grup. */
-@Immutable
-data class AccountSendStatus(
-    val role: String = "unknown",
-    val label: String = "",
-    val reason: String = ""
-) {
-    val isReady: Boolean get() = role == "loaded"
-}
+
 
 @Immutable
 data class MuseAccount(

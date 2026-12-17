@@ -1,11 +1,9 @@
 package com.museai.container.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,17 +39,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.museai.container.AppProxy
-import com.museai.container.AutoProxy
 
 /**
  * Kartu "Jaringan / Proxy". Proxy bersifat LEVEL-APP: berlaku untuk SEMUA akun Muse
  * sekaligus (WebView tidak mendukung proxy berbeda per akun).
+ *
+ * Hanya mode manual: host, port, username, password. Default mati dan kosong.
  */
 @Composable
 fun NetworkProxyPage(
     settings: ProxySettings,
     onSave: (ProxySettings) -> Unit,
-    onUseAuto: () -> Unit = {},
     testResult: String? = null,
     testInProgress: Boolean = false,
     onRequestTest: () -> Unit = {},
@@ -66,11 +64,7 @@ fun NetworkProxyPage(
     var typeMenuExpanded by remember { mutableStateOf(false) }
     var statusText by remember {
         mutableStateOf(
-            when {
-                settings.mode == ProxyMode.AUTO -> "Mode Otomatis aktif — field manual tidak dipakai"
-                settings.enabled -> "Proxy aktif"
-                else -> "Proxy nonaktif — koneksi langsung"
-            }
+            if (settings.enabled && settings.host.isNotBlank()) "Proxy aktif" else "Proxy belum diatur"
         )
     }
     val proxySupported = remember { AppProxy.isSupported() }
@@ -81,15 +75,23 @@ fun NetworkProxyPage(
         host = host.trim(),
         port = port.trim(),
         username = username.trim(),
-        password = password,
-        mode = ProxyMode.MANUAL
+        password = password
     )
 
     fun applyAndSave(onApplied: ((Boolean, String) -> Unit)? = null) {
         val snapshot = current()
+        if (snapshot.enabled && snapshot.host.isBlank()) {
+            statusText = "Proxy belum diatur — isi host dan port"
+            onApplied?.invoke(false, "host kosong")
+            return
+        }
         onSave(snapshot)
         AppProxy.apply(snapshot) { ok, message ->
-            statusText = if (ok) "Proxy diterapkan: $message" else "Gagal: $message"
+            statusText = if (ok) {
+                if (snapshot.enabled) "Proxy aktif" else "Proxy belum diatur"
+            } else {
+                "Gagal: $message"
+            }
             onApplied?.invoke(ok, message)
         }
     }
@@ -112,16 +114,11 @@ fun NetworkProxyPage(
                 color = MuseColors.TextSecondary
             )
             Text(
-                text = "Proxy App-Wide",
+                text = "Proxy Manual",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MuseColors.Ink
             )
         }
-
-        AutomaticProxyCard(
-            isAuto = settings.mode == ProxyMode.AUTO,
-            onUseAuto = onUseAuto
-        )
 
         BentoCard(
             shape = RoundedCornerShape(18.dp),
@@ -135,7 +132,7 @@ fun NetworkProxyPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "MANUAL (OVERRIDE)",
+                    text = "PROXY MANUAL",
                     style = MaterialTheme.typography.labelMedium.copy(
                         letterSpacing = 0.6.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -171,7 +168,7 @@ fun NetworkProxyPage(
                             color = MuseColors.Ink
                         )
                         Text(
-                            text = "Exit IP berlaku untuk SEMUA akun sekaligus",
+                            text = "Default mati. Tanpa proxy, aplikasi berjalan normal.",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = MuseColors.TextMuted
                         )
@@ -185,8 +182,9 @@ fun NetworkProxyPage(
 
                 Text(
                     text = if (proxySupported) {
-                        "Semua akun Muse pada app ini keluar lewat node proxy yang sama (bukan per akun). " +
-                            "Proxy juga berlaku untuk tombol Tes IP."
+                        "Proxy berlaku untuk SELURUH aplikasi dan semua akun sekaligus, " +
+                            "bukan per akun — WebView Android tidak bisa memakai proxy berbeda " +
+                            "untuk tiap tab. Proxy juga dipakai tombol Tes IP."
                     } else {
                         "WebView perangkat ini tidak mendukung proxy override (butuh Android 10+)."
                     },
@@ -220,7 +218,6 @@ fun NetworkProxyPage(
                     }
                 }
 
-                // Tipe proxy
                 Box {
                     Surface(
                         onClick = { typeMenuExpanded = true },
@@ -272,7 +269,7 @@ fun NetworkProxyPage(
                     "Password (opsional)",
                     password,
                     { password = it },
-                    "untuk HTTP proxy auth",
+                    "disimpan terenkripsi",
                     isPassword = true
                 )
 
@@ -294,17 +291,11 @@ fun NetworkProxyPage(
                         enabled = !testInProgress,
                         modifier = Modifier.weight(1f)
                     ) {
-                        // Mode Otomatis: Tes IP memakai proxy bawaan yang sudah aktif; jangan
-                        // menyimpan field manual (kosong) yang akan mematikan proxy.
-                        if (settings.mode == ProxyMode.AUTO) {
-                            onRequestTest()
-                        } else {
-                            applyAndSave { ok, _ ->
-                                if (!ok) {
-                                    statusText = "Gagal menerapkan proxy, tes IP dibatalkan."
-                                } else {
-                                    onRequestTest()
-                                }
+                        applyAndSave { ok, _ ->
+                            if (!ok) {
+                                statusText = "Gagal menerapkan proxy, tes IP dibatalkan."
+                            } else {
+                                onRequestTest()
                             }
                         }
                     }
@@ -380,73 +371,6 @@ private fun PrimaryProxyButton(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = fg
             )
-        }
-    }
-}
-
-/**
- * Kartu mode bawaan: tidak ada input user; status + hasil health-check dibaca dari AutoProxy.
- */
-@Composable
-private fun AutomaticProxyCard(
-    isAuto: Boolean,
-    onUseAuto: () -> Unit
-) {
-    BentoCard(
-        shape = RoundedCornerShape(18.dp),
-        containerColor = if (isAuto) MuseColors.TealBg else MuseColors.SurfaceWhite,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Otomatis (bawaan)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MuseColors.Ink
-                )
-                if (isAuto) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MuseColors.Teal,
-                        modifier = Modifier.size(8.dp)
-                    ) {}
-                }
-            }
-            Text(
-                text = "Proxy sudah ditanam di app: dipilih & dipantau sendiri, tanpa isi apa pun. " +
-                    "Berlaku untuk SEMUA akun sekaligus.",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = MuseColors.TextSecondary
-            )
-            Text(
-                text = AutoProxy.statusText,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                color = MuseColors.TealInk
-            )
-            if (AutoProxy.lastCheckText.isNotEmpty()) {
-                Text(
-                    text = AutoProxy.lastCheckText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = MuseColors.TextMuted
-                )
-            }
-            if (!isAuto) {
-                PrimaryProxyButton(
-                    text = "Kembali ke Otomatis",
-                    bg = MuseColors.Teal,
-                    fg = Color.White,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onUseAuto
-                )
-            }
         }
     }
 }

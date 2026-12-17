@@ -3,18 +3,13 @@ package com.museai.container
 import android.content.Context
 import com.museai.container.ui.AccentPreset
 import com.museai.container.ui.AccountStatus
-import com.museai.container.ui.ChatMessage
 import com.museai.container.ui.DailyActivityPoint
-import com.museai.container.ui.GroupRoutingMode
-import com.museai.container.ui.MessageSender
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseServiceBadges
 import com.museai.container.ui.MuseApprovalItem
 import com.museai.container.ui.MuseUsageQuota
-import com.museai.container.ui.ProxyMode
 import com.museai.container.ui.ProxySettings
 import com.museai.container.ui.ProxyType
-import com.museai.container.ui.WorkspaceGroup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -213,102 +208,6 @@ class AccountRepository(context: Context) {
         prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
     }
 
-    fun loadGroups(): List<WorkspaceGroup> {
-        val raw = prefs.getString(KEY_GROUPS, null) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            buildList(array.length()) {
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val modeName = obj.optString("routingMode", GroupRoutingMode.OFF.name)
-                    val mode = GroupRoutingMode.entries.firstOrNull { it.name == modeName }
-                        ?: GroupRoutingMode.OFF
-                    val members = obj.optJSONArray("memberIds")?.let { arr ->
-                        buildList(arr.length()) {
-                            for (j in 0 until arr.length()) {
-                                val id = arr.optString(j, "").trim()
-                                if (id.isNotEmpty()) add(id)
-                            }
-                        }
-                    } ?: emptyList()
-                    add(
-                        WorkspaceGroup(
-                            id = obj.getString("id"),
-                            name = obj.optString("name", "Grup Muse"),
-                            memberIds = members,
-                            routingMode = mode
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    fun saveGroups(groups: List<WorkspaceGroup>) {
-        val array = JSONArray()
-        groups.forEach { group ->
-            array.put(
-                JSONObject().apply {
-                    put("id", group.id)
-                    put("name", group.name)
-                    put("memberIds", JSONArray(group.memberIds))
-                    put("routingMode", group.routingMode.name)
-                }
-            )
-        }
-        prefs.edit().putString(KEY_GROUPS, array.toString()).apply()
-    }
-
-    fun newGroupId(): String =
-        "grp_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-
-    fun loadMessages(): List<ChatMessage> {
-        val raw = prefs.getString(KEY_MESSAGES, null) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            buildList(array.length()) {
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val text = obj.optString("text", "")
-                    if (text.isEmpty()) continue
-                    val typeName = obj.optString("senderType", MessageSender.USER.name)
-                    val type = MessageSender.entries.firstOrNull { it.name == typeName }
-                        ?: MessageSender.USER
-                    add(
-                        ChatMessage(
-                            id = obj.optString("id", "msg_$i"),
-                            roomId = obj.optString("roomId", ""),
-                            senderType = type,
-                            senderAccountId = obj.optString("senderAccountId", ""),
-                            text = text,
-                            tsMillis = obj.optLong("tsMillis", 0L)
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    fun saveMessages(messages: List<ChatMessage>) {
-        val array = JSONArray()
-        messages.takeLast(MAX_MESSAGES).forEach { message ->
-            array.put(
-                JSONObject().apply {
-                    put("id", message.id)
-                    put("roomId", message.roomId)
-                    put("senderType", message.senderType.name)
-                    put("senderAccountId", message.senderAccountId)
-                    put("text", message.text)
-                    put("tsMillis", message.tsMillis)
-                }
-            )
-        }
-        prefs.edit().putString(KEY_MESSAGES, array.toString()).apply()
-    }
-
-    fun newMessageId(): String =
-        "msg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-
     /** Proxy level-app (berlaku untuk semua akun sekaligus). Password dienkripsi Android Keystore. */
     fun loadProxySettings(): ProxySettings {
         val storedPassword = proxySecrets.load()
@@ -325,10 +224,7 @@ class AccountRepository(context: Context) {
             host = prefs.getString(KEY_PROXY_HOST, "").orEmpty(),
             port = prefs.getString(KEY_PROXY_PORT, "").orEmpty(),
             username = prefs.getString(KEY_PROXY_USER, "").orEmpty(),
-            password = storedPassword.ifEmpty { legacy },
-            mode = runCatching {
-                ProxyMode.valueOf(prefs.getString(KEY_PROXY_MODE, ProxyMode.AUTO.name).orEmpty())
-            }.getOrDefault(ProxyMode.AUTO)
+            password = storedPassword.ifEmpty { legacy }
         )
     }
 
@@ -341,7 +237,7 @@ class AccountRepository(context: Context) {
             .putString(KEY_PROXY_PORT, settings.port)
             .putString(KEY_PROXY_USER, settings.username)
             .remove(KEY_PROXY_PASS)
-            .putString(KEY_PROXY_MODE, settings.mode.name)
+            .remove(KEY_PROXY_MODE)
             .apply()
     }
 
@@ -558,9 +454,6 @@ class AccountRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "muse_multi_accounts"
         private const val KEY_ACCOUNTS = "accounts_json"
-        private const val KEY_GROUPS = "groups_json"
-        private const val KEY_MESSAGES = "room_messages_json"
-        private const val MAX_MESSAGES = 400
         private const val KEY_DAILY_OPENS = "daily_opens_json"
         private const val KEY_PROXY_ENABLED = "proxy_enabled"
         private const val KEY_PROXY_TYPE = "proxy_type"

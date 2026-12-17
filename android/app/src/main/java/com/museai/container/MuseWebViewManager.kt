@@ -49,7 +49,6 @@ class MuseWebViewManager {
     private val mentionQueryCallbacks = mutableMapOf<String, (Boolean, String) -> Unit>()
     private val regionCallbacks = mutableMapOf<String, (RegionInfo) -> Unit>()
     private val regionScriptHandlers = mutableMapOf<String, ScriptHandler>()
-    private val sentBroadcastAccounts = mutableMapOf<String, MutableSet<String>>()
 
     var autoApproveEnabled: Boolean = false
         private set
@@ -119,102 +118,6 @@ class MuseWebViewManager {
         webView.post { webView.evaluateJavascript(script, null) }
     }
 
-    /**
-     * Menyuntikkan teks ke composer chat Muse pada WebView akun tujuan lalu mengirimnya.
-     * Ok HANYA bila pesan terverifikasi muncul di DOM sebagai pesan user; bila tidak,
-     * kirim ulang sekali lalu laporkan gagal + alasan.
-     */
-    fun injectMessage(
-        accountId: String,
-        text: String,
-        broadcastId: String? = null,
-        onResult: (Boolean, String) -> Unit = { _, _ -> }
-    ) {
-        val webView = cachedWebViews[accountId]
-        if (webView == null) {
-            onResult(false, "webview-not-warm")
-            return
-        }
-        if (broadcastId != null) {
-            val sent = sentBroadcastAccounts.getOrPut(broadcastId) { mutableSetOf() }
-            if (!sent.add(accountId)) {
-                onResult(false, "duplicate-blocked")
-                return
-            }
-        }
-        injectAndVerify(webView, text, 0, onResult)
-    }
-
-    private fun injectAndVerify(
-        webView: WebView,
-        text: String,
-        sendAttempt: Int,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        val payload = JSONObject.quote(text)
-        val script = COMPOSER_INJECT_JS.replace("__MUSE_RELAY_TEXT__", payload)
-        attemptInject(webView, script, 0) { ok, detail ->
-            if (!ok) {
-                onResult(false, detail)
-                return@attemptInject
-            }
-            webView.postDelayed({
-                val verify = VERIFY_SENT_JS.replace("__MUSE_RELAY_TEXT__", payload)
-                webView.evaluateJavascript(verify) { result ->
-                    val raw = result?.removeSurrounding("\"")?.replace("\\\"", "\"").orEmpty()
-                    if (raw == "confirmed") {
-                        onResult(true, "confirmed")
-                    } else {
-                        // Jangan kirim ulang: verifikasi yang terlambat tidak boleh memicu pesan ganda.
-                        webView.postDelayed({
-                            webView.evaluateJavascript(verify) { second ->
-                                val raw2 = second?.removeSurrounding("\"")?.replace("\\\"", "\"").orEmpty()
-                                if (raw2 == "confirmed") onResult(true, "confirmed")
-                                else onResult(false, "not-confirmed")
-                            }
-                        }, VERIFY_SENT_DELAY_MS)
-                    }
-                }
-            }, VERIFY_SENT_DELAY_MS)
-        }
-    }
-
-    /**
-     * Akun cold: halaman baru dimuat, composer belum ada. Coba ulang bertahap
-     * (8 x 1,5 dtk) selama composer belum muncul / halaman belum siap.
-     */
-    private fun attemptInject(
-        webView: WebView,
-        script: String,
-        attempt: Int,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        webView.post {
-            webView.evaluateJavascript(script) { result ->
-                val raw = result
-                    ?.removeSurrounding("\"")
-                    ?.replace("\\\"", "\"")
-                    ?.replace("\\n", "\n")
-                    .orEmpty()
-                val retryable = !raw.startsWith("ok") && attempt < MAX_INJECT_ATTEMPTS
-                if (retryable) {
-                    webView.postDelayed(
-                        { attemptInject(webView, script, attempt + 1, onResult) },
-                        INJECT_RETRY_DELAY_MS
-                    )
-                } else {
-                    val detail = when {
-                        raw.startsWith("ok") -> raw
-                        raw.isEmpty() -> "empty-result"
-                        raw.startsWith("fail:no-composer") -> "no-composer-after-${attempt + 1}"
-                        else -> raw
-                    }
-                    onResult(detail.startsWith("ok"), detail)
-                }
-            }
-        }
-    }
-
     fun triggerWebAction(accountId: String, testId: String): Boolean {
         val webView = cachedWebViews[accountId] ?: return false
         val safeId = JSONObject.quote(testId)
@@ -225,40 +128,6 @@ class MuseWebViewManager {
             )
         }
         return true
-    }
-
-    /**
-     * Status kesiapan nyata akun untuk menerima kiriman: "not-warm" | "loaded" | "landing" | "error".
-     * "loaded" berarti halaman chat muse.ai termuat dan composer ada — bukan sekadar WebView dibuat.
-     */
-    fun probeReadiness(accountId: String, onResult: (String) -> Unit) {
-        val webView = cachedWebViews[accountId]
-        if (webView == null) {
-            onResult("not-warm")
-            return
-        }
-        webView.post {
-            webView.evaluateJavascript(READINESS_PROBE_JS) { result ->
-                val raw = result?.removeSurrounding("\"")?.replace("\\\"", "\"").orEmpty()
-                val status = runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
-                    val composer = obj.optBoolean("composer")
-                    val login = obj.optBoolean("login")
-                    when {
-                        composer -> "loaded"
-                        login -> "landing"
-                        obj.optBoolean("muse") -> "landing"
-                        else -> "error"
-                    }
-                } ?: "error"
-                onResult(status)
-            }
-        }
-    }
-
-    /** Muat ulang halaman akun (dipakai bila room belum terbuka sebelum kirim). */
-    fun reloadAccount(accountId: String, url: String) {
-        val wv = cachedWebViews[accountId] ?: return
-        wv.post { wv.loadUrl(url) }
     }
 
     /** Ukur exit IP + country + timezone + locale dari DALAM halaman akun. */
