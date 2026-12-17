@@ -3,6 +3,7 @@ package com.museai.container
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,6 +23,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
     private val webViewManager = MuseWebViewManager()
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingSessionAccountId: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -108,6 +111,40 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Impor gagal: ${it.message}", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private val importSessionLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val accountId = pendingSessionAccountId
+        if (uri != null && accountId != null) {
+            val payload = runCatching {
+                contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (payload.isNullOrBlank()) {
+                Toast.makeText(this, "File sesi tidak bisa dibaca.", Toast.LENGTH_LONG).show()
+            } else {
+                val input = EditText(this).apply {
+                    hint = "Passphrase file sesi"
+                    setSingleLine(false)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Impor Sesi Terenkripsi (eksperimental)")
+                    .setMessage("Sesi Muse bisa terikat perangkat/IP. Bila gagal, login ulang manual.")
+                    .setView(input)
+                    .setPositiveButton("Impor") { _, _ ->
+                        val ok = webViewManager.importSessionCookies(accountId, payload, input.text.toString())
+                        Toast.makeText(
+                            this,
+                            if (ok) "Sesi diimpor. Muat ulang akun bila perlu." else "Passphrase salah atau file rusak.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+        }
+        pendingSessionAccountId = null
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -319,7 +356,8 @@ class MainActivity : ComponentActivity() {
                         onExportAccounts = { exportAccountsLauncher.launch("muse-accounts-export.json") },
                         onImportAccounts = { importAccountsLauncher.launch(arrayOf("application/json", "text/plain")) },
                         onImportSession = { target ->
-                            Toast.makeText(this, "Impor sesi terenkripsi belum tersedia di build ini.", Toast.LENGTH_LONG).show()
+                            pendingSessionAccountId = target.id
+                            importSessionLauncher.launch(arrayOf("application/octet-stream", "application/json", "text/plain"))
                         }
                     )
 
