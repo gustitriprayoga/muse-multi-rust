@@ -69,7 +69,10 @@ object AutoApprove {
             return sensitiveRegex.test(cardText || "");
           }
           function cardScope(el) {
-            return el.closest('[data-testid*="approval"], [data-testid*="panel"], [data-testid*="card"], body');
+            if (!el || !el.closest) return null;
+            var c = el.closest('[data-testid*="approval"], [data-hatch-approval], [class*="approval"]');
+            if (!c || c === document.body || c === document.documentElement) return null;
+            return c;
           }
           function report(payload) {
             try {
@@ -98,11 +101,14 @@ object AutoApprove {
                 if (mt.indexOf("always allow") !== -1) { alwaysItem = menuItems[i]; break; }
               }
               if (alwaysItem) {
+                var ascope = cardScope(alwaysItem) || alwaysItem.closest('[role="menu"]');
+                if (!ascope) { alwaysItem = null; } else {
                 var alabel = (alwaysItem.innerText || "").trim().slice(0, 80);
                 alwaysItem.click();
                 window.__museMoreTriedAt = 0;
                 report({ action: 'always_allow_clicked', label: alabel, summary: alabel });
                 return 'always';
+                }
               }
 
               // 2. Dropdown "More allow options" (gating 15 dtk anti-loop).
@@ -111,7 +117,8 @@ object AutoApprove {
               if (moreBtn && isVisible(moreBtn) && moreBtn.getAttribute('aria-expanded') !== 'true') {
                 if (!window.__museMoreTriedAt || (now - window.__museMoreTriedAt > 15000)) {
                   var mscope = cardScope(moreBtn);
-                  var mtext = mscope ? (mscope.innerText || '') : '';
+                  if (!mscope) return 'idle';
+                  var mtext = (mscope.innerText || '');
                   if (!checkSensitive(mtext)) {
                     window.__museMoreTriedAt = now;
                     moreBtn.click();
@@ -129,7 +136,8 @@ object AutoApprove {
                 var btnText = (primaryBtn.innerText || '').trim();
                 if (allowedPrimary.indexOf(btnText.toLowerCase()) !== -1) {
                   var pscope = cardScope(primaryBtn);
-                  var ptext = pscope ? (pscope.innerText || '') : '';
+                  if (!pscope) return 'idle';
+                  var ptext = (pscope.innerText || '');
                   if (checkSensitive(ptext)) {
                     dedupeReport({ action: 'hold_sensitive', label: btnText, text: ptext.slice(0, 100),
                       summary: ptext.split('\n')[0].slice(0, 80) }, 'hold:' + ptext.slice(0, 120));
@@ -153,7 +161,8 @@ object AutoApprove {
                 var txt = (btn.innerText || '').trim();
                 if (allowedPrimary.indexOf(txt.toLowerCase()) === -1) continue;
                 var scope = cardScope(btn);
-                var stext = scope ? (scope.innerText || '') : '';
+                if (!scope) continue;
+                var stext = (scope.innerText || '');
                 if (checkSensitive(stext)) {
                   dedupeReport({ action: 'hold_sensitive', label: txt, text: stext.slice(0, 100),
                     summary: stext.split('\n')[0].slice(0, 80) }, 'hold:' + stext.slice(0, 120));

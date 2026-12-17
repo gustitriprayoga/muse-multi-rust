@@ -106,6 +106,24 @@ enum class AccentPreset(
 }
 
 @Immutable
+data class MuseServiceBadges(
+    val devicesCount: Int = -1,
+    val otherDevicesText: String = "",
+    val whatsappConnected: Boolean = false,
+    val connectorsConnectedCount: Int = -1,
+    val walletMethodsCount: Int = -1,
+    val secureStoreCount: Int = -1,
+    val scrapedAtEpochMs: Long = 0L
+)
+
+@Immutable
+data class MuseApprovalItem(
+    val index: Int,
+    val title: String,
+    val summary: String
+)
+
+@Immutable
 data class MuseUsageQuota(
     val planName: String = "",
     val weeklyUsedPercent: Int? = null,
@@ -154,7 +172,9 @@ data class MuseAccount(
     val sessionExpired: Boolean = false,
     val unreadCount: Int = 0,
     val pendingApprovalsCount: Int = 0,
-    val scheduledTasks: List<String> = emptyList()
+    val scheduledTasks: List<String> = emptyList(),
+    val serviceBadges: MuseServiceBadges? = null,
+    val pendingApprovals: List<MuseApprovalItem> = emptyList()
 ) {
     val accentColor: Color
         get() = AccentPreset.fromId(accentId).color

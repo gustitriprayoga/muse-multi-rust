@@ -8,6 +8,8 @@ import com.museai.container.ui.DailyActivityPoint
 import com.museai.container.ui.GroupRoutingMode
 import com.museai.container.ui.MessageSender
 import com.museai.container.ui.MuseAccount
+import com.museai.container.ui.MuseServiceBadges
+import com.museai.container.ui.MuseApprovalItem
 import com.museai.container.ui.MuseUsageQuota
 import com.museai.container.ui.ProxyMode
 import com.museai.container.ui.ProxySettings
@@ -92,7 +94,32 @@ class AccountRepository(context: Context) {
                                     syncedAtEpochMs = q.optLong("syncedAtEpochMs", 0L),
                                     syncedAtText = q.optString("syncedAtText", "")
                                 )
-                            }
+                            },
+                            serviceBadges = obj.optJSONObject("serviceBadges")?.let { b ->
+                                MuseServiceBadges(
+                                    devicesCount = b.optInt("devicesCount", -1),
+                                    otherDevicesText = b.optString("otherDevicesText", ""),
+                                    whatsappConnected = b.optBoolean("whatsappConnected", false),
+                                    connectorsConnectedCount = b.optInt("connectorsConnectedCount", -1),
+                                    walletMethodsCount = b.optInt("walletMethodsCount", -1),
+                                    secureStoreCount = b.optInt("secureStoreCount", -1),
+                                    scrapedAtEpochMs = b.optLong("scrapedAtEpochMs", 0L)
+                                )
+                            },
+                            pendingApprovals = obj.optJSONArray("pendingApprovals")?.let { arr ->
+                                buildList(arr.length()) {
+                                    for (j in 0 until arr.length()) {
+                                        val item = arr.optJSONObject(j) ?: continue
+                                        add(
+                                            MuseApprovalItem(
+                                                index = item.optInt("index", j),
+                                                title = item.optString("title", "Approval"),
+                                                summary = item.optString("summary", "")
+                                            )
+                                        )
+                                    }
+                                }
+                            } ?: emptyList()
                         )
                     )
                 }
@@ -147,6 +174,28 @@ class AccountRepository(context: Context) {
                                 put("syncedAtText", quota.syncedAtText)
                             }
                         )
+                    }
+                    account.serviceBadges?.let { b ->
+                        put("serviceBadges", JSONObject().apply {
+                            put("devicesCount", b.devicesCount)
+                            put("otherDevicesText", b.otherDevicesText)
+                            put("whatsappConnected", b.whatsappConnected)
+                            put("connectorsConnectedCount", b.connectorsConnectedCount)
+                            put("walletMethodsCount", b.walletMethodsCount)
+                            put("secureStoreCount", b.secureStoreCount)
+                            put("scrapedAtEpochMs", b.scrapedAtEpochMs)
+                        })
+                    }
+                    if (account.pendingApprovals.isNotEmpty()) {
+                        put("pendingApprovals", JSONArray().apply {
+                            account.pendingApprovals.forEach { item ->
+                                put(JSONObject().apply {
+                                    put("index", item.index)
+                                    put("title", item.title)
+                                    put("summary", item.summary)
+                                })
+                            }
+                        })
                     }
                 }
             )
@@ -383,6 +432,88 @@ class AccountRepository(context: Context) {
                 cal.add(Calendar.DAY_OF_YEAR, 1)
             }
         }
+    }
+
+    data class ImportSummary(val added: Int, val skipped: Int, val error: String? = null)
+
+    /** Ekspor daftar akun saja. Tidak berisi cookie, token, atau password. */
+    fun exportAccountsJson(): String {
+        val accounts = loadAccounts()
+        val proxy = loadProxySettings()
+        val array = JSONArray()
+        accounts.forEachIndexed { index, account ->
+            array.put(JSONObject().apply {
+                put("name", account.detectedName?.takeIf { it.isNotBlank() } ?: account.label)
+                put("label", account.label)
+                put("email", "")
+                put("order", index)
+                put("planName", account.usageQuota?.planName ?: "")
+                put("usagePercent", account.usageQuota?.weeklyUsedPercent ?: JSONObject.NULL)
+                put("usageResetText", account.usageQuota?.weeklyResetText ?: "")
+                put("additionalTokensPercent", account.usageQuota?.additionalUsedPercent ?: JSONObject.NULL)
+                put("additionalTokensLeftText", account.usageQuota?.additionalLeftText ?: "")
+                put("proxyHost", proxy.host)
+                put("proxyPort", proxy.port)
+                put("proxyUser", proxy.username)
+                put("proxyType", proxy.type.name)
+                put("proxyEnabled", proxy.enabled)
+            })
+        }
+        return JSONObject().apply {
+            put("version", 1)
+            put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
+            put("source", "android")
+            put("accounts", array)
+        }.toString(2)
+    }
+
+    /** Impor daftar akun; file rusak/versi asing tidak boleh membuat app crash. */
+    fun importAccountsJson(raw: String): ImportSummary {
+        val root = runCatching { JSONObject(raw) }.getOrElse {
+            return ImportSummary(0, 0, "File JSON tidak valid")
+        }
+        val version = root.optInt("version", -1)
+        if (version != 1) return ImportSummary(0, 0, "Versi file tidak dikenal: $version")
+        val arr = root.optJSONArray("accounts") ?: return ImportSummary(0, 0, "Daftar akun tidak ditemukan")
+        val existing = loadAccounts().toMutableList()
+        var added = 0
+        var skipped = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val name = obj.optString("name", obj.optString("label", "")).trim()
+            if (name.isEmpty()) { skipped++; continue }
+            val email = obj.optString("email", "").trim().lowercase(Locale.ROOT)
+            val duplicate = existing.any { acc ->
+                (email.isNotEmpty() && acc.detectedName?.lowercase(Locale.ROOT) == email) ||
+                    acc.label.equals(name, ignoreCase = true)
+            }
+            if (duplicate) { skipped++; continue }
+            val quota = MuseUsageQuota(
+                planName = obj.optString("planName", "").trim(),
+                weeklyUsedPercent = if (obj.has("usagePercent") && !obj.isNull("usagePercent")) obj.optInt("usagePercent") else null,
+                weeklyResetText = obj.optString("usageResetText", "").trim(),
+                additionalUsedPercent = if (obj.has("additionalTokensPercent") && !obj.isNull("additionalTokensPercent")) obj.optInt("additionalTokensPercent") else null,
+                additionalLeftText = obj.optString("additionalTokensLeftText", "").trim(),
+                additionalPermanent = false,
+                syncedAtEpochMs = 0L,
+                syncedAtText = ""
+            )
+            existing.add(
+                MuseAccount(
+                    id = newProfileId(),
+                    label = name.take(40),
+                    status = AccountStatus.NEW,
+                    accentId = AccentPreset.entries[existing.size % AccentPreset.entries.size].id,
+                    lastOpenedText = "Hasil impor",
+                    usageQuota = quota.takeIf {
+                        it.planName.isNotBlank() || it.weeklyUsedPercent != null || it.additionalUsedPercent != null
+                    }
+                )
+            )
+            added++
+        }
+        if (added > 0) saveAccounts(existing)
+        return ImportSummary(added, skipped)
     }
 
     fun nextSuggestedLabel(accounts: List<MuseAccount>): String {

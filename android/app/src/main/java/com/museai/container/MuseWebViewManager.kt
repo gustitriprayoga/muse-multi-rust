@@ -26,6 +26,8 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.museai.container.ui.MuseAccount
+import com.museai.container.ui.MuseApprovalItem
+import com.museai.container.ui.MuseServiceBadges
 import com.museai.container.ui.MuseUsageQuota
 import com.museai.container.ui.RegionInfo
 import org.json.JSONObject
@@ -41,6 +43,8 @@ class MuseWebViewManager {
     private val incomingMessageCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val outgoingMessageCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val approvalsCallbacks = mutableMapOf<String, (Int) -> Unit>()
+    private val approvalsDetailCallbacks = mutableMapOf<String, (List<MuseApprovalItem>) -> Unit>()
+    private val serviceBadgesCallbacks = mutableMapOf<String, (MuseServiceBadges) -> Unit>()
     private val scheduledTasksCallbacks = mutableMapOf<String, (List<String>) -> Unit>()
     private val mentionQueryCallbacks = mutableMapOf<String, (Boolean, String) -> Unit>()
     private val regionCallbacks = mutableMapOf<String, (RegionInfo) -> Unit>()
@@ -59,7 +63,9 @@ class MuseWebViewManager {
         onOutgoingMessage: (String) -> Unit,
         onApprovalsUpdated: (Int) -> Unit,
         onScheduledTasksUpdated: (List<String>) -> Unit,
-        onMentionQuery: (active: Boolean, query: String) -> Unit = { _, _ -> }
+        onMentionQuery: (active: Boolean, query: String) -> Unit = { _, _ -> },
+        onServiceBadges: (MuseServiceBadges) -> Unit = {},
+        onApprovalsDetailed: (List<MuseApprovalItem>) -> Unit = {}
     ) {
         identityCallbacks[accountId] = onIdentityDetected
         sessionStatusCallbacks[accountId] = onSessionStatus
@@ -68,6 +74,27 @@ class MuseWebViewManager {
         approvalsCallbacks[accountId] = onApprovalsUpdated
         scheduledTasksCallbacks[accountId] = onScheduledTasksUpdated
         mentionQueryCallbacks[accountId] = onMentionQuery
+        serviceBadgesCallbacks[accountId] = onServiceBadges
+        approvalsDetailCallbacks[accountId] = onApprovalsDetailed
+    }
+
+    fun syncSettingsNow(accountId: String, force: Boolean = true) {
+        val webView = cachedWebViews[accountId] ?: return
+        webView.post {
+            webView.evaluateJavascript(SETTINGS_AND_APPROVAL_JS, null)
+            webView.evaluateJavascript(
+                "window.__museSyncSettingsNow && window.__museSyncSettingsNow($force)", null
+            )
+        }
+    }
+
+    fun approvalAction(accountId: String, index: Int, allow: Boolean) {
+        val webView = cachedWebViews[accountId] ?: return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__museApprovalAction && window.__museApprovalAction($index, $allow)", null
+            )
+        }
     }
 
     /** Ganti mention parsial (@...) di composer dengan handle penuh yang dipilih user. */
@@ -406,6 +433,7 @@ class MuseWebViewManager {
                         view.evaluateJavascript(USAGE_OBSERVER_JS, null)
                     }
                     if (view != null) {
+                        view.evaluateJavascript(SETTINGS_AND_APPROVAL_JS) { }
                         view.evaluateJavascript(AutoApprove.AUTO_APPROVE_JS) {
                             view.evaluateJavascript(AutoApprove.setEnabledScript(autoApproveEnabled), null)
                         }
@@ -636,6 +664,14 @@ class MuseWebViewManager {
         }
     }
 
+    fun syncQuotaNow(accountId: String) {
+        val webView = cachedWebViews[accountId] ?: return
+        webView.post {
+            webView.evaluateJavascript(USAGE_OBSERVER_JS, null)
+            webView.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(true)", null)
+        }
+    }
+
     private inner class MuseUsageBridge(
         private val accountId: String
     ) {
@@ -725,6 +761,41 @@ class MuseWebViewManager {
             if (count > 0) {
                 tickAutoApprove(accountId)
             }
+        }
+
+        @JavascriptInterface
+        fun onApprovalsDetailed(payload: String) {
+            val items = runCatching {
+                val arr = org.json.JSONArray(payload)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(
+                            MuseApprovalItem(
+                                index = obj.optInt("index", i),
+                                title = obj.optString("title", "Approval").take(100),
+                                summary = obj.optString("summary", "").take(240)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+            postToWebView { approvalsDetailCallbacks[accountId]?.invoke(items) }
+        }
+
+        @JavascriptInterface
+        fun onServiceBadges(payload: String) {
+            val obj = runCatching { org.json.JSONObject(payload) }.getOrNull() ?: return
+            val badges = MuseServiceBadges(
+                devicesCount = obj.optInt("devicesCount", -1),
+                otherDevicesText = obj.optString("otherDevicesText", "").trim(),
+                whatsappConnected = obj.optBoolean("whatsappConnected", false),
+                connectorsConnectedCount = obj.optInt("connectorsConnectedCount", -1),
+                walletMethodsCount = obj.optInt("walletMethodsCount", -1),
+                secureStoreCount = obj.optInt("secureStoreCount", -1),
+                scrapedAtEpochMs = obj.optLong("scrapedAtEpochMs", System.currentTimeMillis())
+            )
+            postToWebView { serviceBadgesCallbacks[accountId]?.invoke(badges) }
         }
 
         @JavascriptInterface
@@ -1147,6 +1218,35 @@ class MuseWebViewManager {
                 window.__museLastApprovals = -1;
                 window.__museLastTasksJson = '';
 
+                var identityBlacklist = /^(share|close|copy|menu|settings|log ?out|logout|help|info|cancel|save|back|open|more|edit|delete|remove|add|search|chat|home|profile|account|notifications?|download|upload|refresh|reload|invite|upgrade|billing|usage|general|additional tokens|new chat|log in|login|sign in|sign up|pengaturan|akun|profil|beranda|bantuan)$/i;
+                function titleNameCandidate(raw) {
+                  if (typeof raw !== 'string') return '';
+                  var v = raw.trim().replace(/\s+/g, ' ');
+                  if (v.length < 2 || v.length > 40) return '';
+                  if (!/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’ .\-]*(?:\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’ .\-]*){0,2}$/.test(v)) return '';
+                  if (identityBlacklist.test(v)) return '';
+                  if (/^(muse|menu|dashboard|home|chat|new chat)$/i.test(v)) return '';
+                  return v;
+                }
+                function scanTitleAttrs() {
+                  try {
+                    var els = document.querySelectorAll('[title]');
+                    var best = '', bestScore = 0;
+                    for (var i = 0; i < els.length && i < 400; i++) {
+                      var el = els[i];
+                      if (!el || !el.getAttribute || el.isConnected === false) continue;
+                      if (el.offsetParent === null) continue;
+                      var cand = titleNameCandidate(el.getAttribute('title'));
+                      if (!cand) continue;
+                      var score = 1;
+                      try {
+                        if (el.closest && el.closest("[class*='avatar' i], [data-testid*='account' i], [data-testid*='user' i], [data-testid*='profile' i], [class*='account' i], [class*='profile' i], [class*='user' i], header, nav, [role='menu'], [class*='sidebar' i]")) score = 2;
+                      } catch (e) {}
+                      if (score > bestScore) { best = cand; bestScore = score; }
+                    }
+                    return best;
+                  } catch (e) { return ''; }
+                }
                 function detectIdentity() {
                   try {
                     var t = document.title || '';
@@ -1156,6 +1256,8 @@ class MuseWebViewManager {
                       var idEl = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"] [data-testid*="identity"], header [data-testid*="user"]');
                       if (idEl && idEl.textContent) name = idEl.textContent.trim().split('\n')[0].trim();
                     }
+                    if (!name) name = scanTitleAttrs();
+                    name = titleNameCandidate(name) || name;
                     if (name && name !== window.__museLastIdentity && window.MuseContainerBridge && window.MuseContainerBridge.onIdentityDetected) {
                       window.__museLastIdentity = name;
                       window.MuseContainerBridge.onIdentityDetected(name);
@@ -1499,4 +1601,318 @@ class MuseWebViewManager {
             })();
         """.trimIndent()
     }
+
+        private val SETTINGS_AND_APPROVAL_JS = """
+            (function() {
+              if (!location.hostname || location.hostname.indexOf('muse.ai') === -1) return;
+              if (window.__museSettingsApprovalInstalled) {
+                if (window.__museSyncSettingsNow && window.__museSettingsDue && window.__museSettingsDue()) {
+                  window.__museSyncSettingsNow(false);
+                }
+                return;
+              }
+              window.__museSettingsApprovalInstalled = true;
+
+              function sleep(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
+              function lines(raw) {
+                return String(raw || '').replace(/\r/g, '').split('\n')
+                  .map(function(l) { return l.replace(/\s+/g, ' ').trim(); })
+                  .filter(Boolean);
+              }
+              function visible(el) {
+                if (!el || el.disabled || el.isConnected === false) return false;
+                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
+                return el.offsetParent !== null && r.width > 0 && r.height > 0;
+              }
+              function text(el) {
+                return String((el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '')).trim().replace(/\s+/g, ' ');
+              }
+              function dialog() {
+                var ds = document.querySelectorAll('[role="dialog"]');
+                for (var i = 0; i < ds.length; i++) if (visible(ds[i])) return ds[i];
+                return null;
+              }
+              function clickTab(d, re) {
+                var els = d.querySelectorAll('button, [role="tab"], [role="menuitem"], a');
+                for (var i = 0; i < els.length; i++) {
+                  if (visible(els[i]) && re.test(text(els[i]))) { els[i].click(); return true; }
+                }
+                return false;
+              }
+              function parseDeviceSummary(raw) {
+                var ls = lines(raw);
+                var out = { count: 0, other: '' };
+                if (!ls.length) return out;
+                var others = [];
+                var skip = /^(phones\s*&\s*computers|devices|browsers?|active sessions?|this device)$/i;
+                var statusRe = /^(Active|Just now|\d+\s*(?:s|m|h|d|w)\s*ago|Kemarin|\d+\s*menit lalu|\d+\s*jam lalu|\d+\s*hari lalu)(?:\s*[·•|-]\s*(.+))?$/i;
+                var inlineRe = /^(.+?)\s*\(\s*(Active|Just now|\d+\s*(?:s|m|h|d|w)\s*ago|Kemarin|\d+\s*menit lalu|\d+\s*jam lalu|\d+\s*hari lalu)\s*[·•|-]\s*([^)]+)\)\s*$/i;
+                for (var i = 0; i < ls.length; i++) {
+                  var line = ls[i], nm = '', status = '', rest = '';
+                  var im = line.match(inlineRe);
+                  if (im) { nm = im[1].trim(); status = im[2].trim(); rest = im[3].trim(); }
+                  else {
+                    var sm = line.match(statusRe);
+                    if (!sm) continue;
+                    status = sm[1].trim(); rest = (sm[2] || '').trim();
+                    var prev = i > 0 ? ls[i - 1] : '';
+                    if (prev && !skip.test(prev) && !statusRe.test(prev) && !/^(.+?)\s*\(/.test(prev) &&
+                        !/\bon\s+(Windows|macOS|Linux|Android|iOS|Chrome|Edge|Safari|Firefox)\b/i.test(prev)) nm = prev;
+                  }
+                  if (!nm && !/^(Active|Just now|\d+\s*[smhdw]\s*ago)/i.test(status)) continue;
+                  out.count++;
+                  if (!/^(Active|Just now)/i.test(status)) {
+                    var label = (nm ? nm + ' · ' : '') + status;
+                    if (others.indexOf(label) < 0) others.push(label);
+                  }
+                }
+                out.other = others.join(', ').slice(0, 160);
+                return out;
+              }
+              function parseBadges(snap) {
+                var result = { devicesCount: -1, otherDevicesText: '', whatsappConnected: false,
+                  connectorsConnectedCount: -1, walletMethodsCount: -1, secureStoreCount: -1 };
+                if (snap.devices) {
+                  var dv = parseDeviceSummary(snap.devices);
+                  result.devicesCount = dv.count;
+                  result.otherDevicesText = dv.other;
+                }
+                if (snap.messaging !== undefined) {
+                  var ml = lines(snap.messaging);
+                  result.whatsappConnected = false;
+                  for (var i = 0; i < ml.length; i++) {
+                    if (!/whatsapp/i.test(ml[i])) continue;
+                    var around = ml.slice(i, Math.min(ml.length, i + 4)).join(' ');
+                    var neg = /(not connected|disconnected|belum terhubung|tidak terhubung)/i.test(around);
+                    if (!neg && /whatsapp[\s\S]{0,80}?\b(connected|terhubung)\b/i.test(around)) result.whatsappConnected = true;
+                    break;
+                  }
+                }
+                if (snap.connectors !== undefined && lines(snap.connectors).length) {
+                  var cl = lines(snap.connectors);
+                  var ci = -1;
+                  for (var c = 0; c < cl.length; c++) if (/^connected$/i.test(cl[c])) { ci = c; break; }
+                  var count = 0;
+                  if (ci >= 0) {
+                    var started = false;
+                    for (var k = ci + 1; k < cl.length; k++) {
+                      var l2 = cl[k];
+                      if (/^(available|featured)$/i.test(l2) && !started) continue;
+                      if (/^(available|featured)$/i.test(l2)) break;
+                      if (/^(connect|disconnect|manage|settings?|view|see all|show all|remove|add)$/i.test(l2)) continue;
+                      started = true;
+                      if (l2.length <= 50 && !/%/.test(l2)) count++;
+                    }
+                  }
+                  result.connectorsConnectedCount = count;
+                }
+                if (snap.wallet !== undefined && lines(snap.wallet).length) {
+                  var wl = lines(snap.wallet), ws = -1, we = wl.length;
+                  for (var w = 0; w < wl.length; w++) {
+                    if (/^payment methods\b/i.test(wl[w])) { ws = w; break; }
+                  }
+                  if (ws >= 0) {
+                    for (var q = ws + 1; q < wl.length; q++) {
+                      if (/^(purchase history|preapproved purchases)\b/i.test(wl[q])) { we = q; break; }
+                    }
+                    var wc = 0;
+                    for (var x = ws + 1; x < we; x++) {
+                      if (/^(add|manage|edit|remove|default|set as default|payment methods?)$/i.test(wl[x])) continue;
+                      if (wl[x].length <= 60) wc++;
+                    }
+                    result.walletMethodsCount = wc;
+                  }
+                }
+                if (snap.secure !== undefined && lines(snap.secure).length) {
+                  var sl = lines(snap.secure);
+                  var sc = 0;
+                  if (/(no (saved )?(passwords?|items?|logins?)|belum ada|kosong)/i.test(sl.join('\n'))) sc = 0;
+                  else {
+                    for (var s = 0; s < sl.length; s++) {
+                      if (/[A-Za-z0-9*•·._%+-]+@[A-Za-z0-9.-]+/.test(sl[s]) || /[•*·]{3,}/.test(sl[s])) sc++;
+                    }
+                  }
+                  result.secureStoreCount = sc;
+                }
+                return result;
+              }
+              function emitBadges(obj) {
+                try {
+                  obj.scrapedAtEpochMs = Date.now();
+                  var key = JSON.stringify(obj);
+                  if (key !== window.__museLastBadges && window.MuseContainerBridge && window.MuseContainerBridge.onServiceBadges) {
+                    window.__museLastBadges = key;
+                    window.MuseContainerBridge.onServiceBadges(key);
+                  }
+                  try { localStorage.setItem('__museSettingsScrapedAt', String(Date.now())); } catch (e) {}
+                } catch (e) {}
+              }
+              window.__museSettingsDue = function() {
+                try {
+                  var last = parseInt(localStorage.getItem('__museSettingsScrapedAt') || '0', 10) || 0;
+                  return !last || Date.now() - last > 6 * 3600 * 1000;
+                } catch (e) { return true; }
+              };
+              var scraping = false;
+              window.__museSyncSettingsNow = async function(force) {
+                if (scraping) return false;
+                if (!force && !window.__museSettingsDue()) return false;
+                if (dialog()) return false;
+                if (window.__museAutoApproveEnabled && window.__museAutoApproveTimer) return false;
+                scraping = true;
+                var opened = false;
+                try {
+                  var trigger = null;
+                  var btns = document.querySelectorAll("button, [role='button']");
+                  for (var i = 0; i < btns.length; i++) {
+                    var b = btns[i];
+                    if (!visible(b) || (b.closest && b.closest('[role="menu"]'))) continue;
+                    var bt = text(b);
+                    if (/^(settings|pengaturan)$/i.test(bt) || /^(settings|pengaturan)$/i.test(b.getAttribute('aria-label') || '')) { trigger = b; break; }
+                  }
+                  if (!trigger) return false;
+                  trigger.click();
+                  var d = null;
+                  for (var w = 0; w < 8 && !d; w++) { await sleep(120); d = dialog(); }
+                  if (!d) {
+                    var mi = null;
+                    for (var j = 0; j < 12 && !mi; j++) {
+                      await sleep(120);
+                      var items = document.querySelectorAll('[role="menuitem"]');
+                      for (var k = 0; k < items.length; k++) {
+                        if (visible(items[k]) && /^settings\b/i.test(text(items[k]))) { mi = items[k]; break; }
+                      }
+                    }
+                    if (!mi) return false;
+                    mi.click();
+                    for (var w2 = 0; w2 < 20 && !d; w2++) { await sleep(120); d = dialog(); }
+                  }
+                  if (!d) return false;
+                  opened = true;
+                  var snap = { devices: '', messaging: '', connectors: '', wallet: '', secure: '' };
+                  clickTab(d, /^devices$/i); await sleep(500);
+                  snap.devices = String((d.innerText || d.textContent || '')).slice(0, 20000);
+                  clickTab(d, /^messaging channels$/i); await sleep(500);
+                  snap.messaging = String((d.innerText || d.textContent || '')).slice(0, 12000);
+                  clickTab(d, /^connectors$/i); await sleep(500);
+                  snap.connectors = String((d.innerText || d.textContent || '')).slice(0, 20000);
+                  clickTab(d, /^wallet$/i); await sleep(500);
+                  snap.wallet = String((d.innerText || d.textContent || '')).slice(0, 12000);
+                  clickTab(d, /^secure store$/i); await sleep(500);
+                  snap.secure = String((d.innerText || d.textContent || '')).slice(0, 12000);
+                  emitBadges(parseBadges(snap));
+                  return true;
+                } catch (e) {
+                  return false;
+                } finally {
+                  if (opened) {
+                    try {
+                      var opts = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+                      var tgt = document.activeElement || document.body;
+                      tgt.dispatchEvent(new KeyboardEvent('keydown', opts));
+                      tgt.dispatchEvent(new KeyboardEvent('keyup', opts));
+                      document.dispatchEvent(new KeyboardEvent('keydown', opts));
+                    } catch (e) {}
+                    await sleep(250);
+                    if (dialog()) {
+                      try {
+                        var cbs = dialog().querySelectorAll('button');
+                        for (var c2 = 0; c2 < cbs.length; c2++) {
+                          if (/^(close|tutup|done|selesai)$/i.test(text(cbs[c2]))) { cbs[c2].click(); break; }
+                        }
+                      } catch (e) {}
+                    }
+                  }
+                  scraping = false;
+                }
+              };
+
+              // Approval center: hanya kartu approval nyata, tidak pernah document.body.
+              function approvalScope(el) {
+                if (!el || !el.closest) return null;
+                var c = el.closest('[data-testid*="approval" i], [data-hatch-approval], [class*="approval" i]');
+                if (!c || c === document.body || c === document.documentElement) return null;
+                return c;
+              }
+              function approvalCards() {
+                var nodes = document.querySelectorAll('[data-testid*="approval" i], [data-hatch-approval-primary-action="true"]');
+                var found = [];
+                for (var i = 0; i < nodes.length; i++) {
+                  var n = nodes[i];
+                  if (!visible(n)) continue;
+                  var c = approvalScope(n) || (n.matches && n.matches('[data-hatch-approval-primary-action="true"]') ? n : null);
+                  if (!c) continue;
+                  if (found.indexOf(c) >= 0) continue;
+                  var nested = false;
+                  for (var j = 0; j < found.length; j++) if (found[j].contains && found[j].contains(c)) { nested = true; break; }
+                  if (!nested) found.push(c);
+                }
+                return found;
+              }
+              function approvalItems() {
+                var cards = approvalCards();
+                var out = [];
+                for (var i = 0; i < cards.length && i < 20; i++) {
+                  var raw = String(cards[i].innerText || '').replace(/\s+/g, ' ').trim();
+                  if (!raw) continue;
+                  var parts = String(cards[i].innerText || '').split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
+                  out.push({ index: i, title: (parts[0] || 'Approval').slice(0, 100), summary: raw.slice(0, 240) });
+                }
+                return out;
+              }
+              function emitApprovals() {
+                try {
+                  var payload = JSON.stringify(approvalItems());
+                  if (payload !== window.__museLastApprovalsList && window.MuseContainerBridge && window.MuseContainerBridge.onApprovalsDetailed) {
+                    window.__museLastApprovalsList = payload;
+                    window.MuseContainerBridge.onApprovalsDetailed(payload);
+                  }
+                } catch (e) {}
+              }
+              window.__museApprovalAction = function(index, allow) {
+                try {
+                  var cards = approvalCards();
+                  var card = cards[index];
+                  if (!card) return 'no-card';
+                  var btns = card.querySelectorAll('button, [role="button"]');
+                  var allowRe = /^(allow|allow once|always allow|approve|izinkan|setujui)(\s|$|\()/i;
+                  var denyRe = /^(deny|decline|reject|tolak|batalkan)(\s|$|\()/i;
+                  for (var i = 0; i < btns.length; i++) {
+                    var b = btns[i];
+                    if (!visible(b)) continue;
+                    var label = text(b);
+                    if (label.length > 40 || label.indexOf('\n') >= 0) continue;
+                    if (allow ? allowRe.test(label) : denyRe.test(label)) {
+                      b.click();
+                      try {
+                        if (window.MuseContainerBridge && window.MuseContainerBridge.onAutoApproveEvent) {
+                          window.MuseContainerBridge.onAutoApproveEvent(JSON.stringify({
+                            action: allow ? 'manual_approve' : 'manual_deny', label: label, summary: text(card).slice(0, 100)
+                          }));
+                        }
+                      } catch (e) {}
+                      return 'clicked';
+                    }
+                  }
+                  return 'not-found';
+                } catch (e) { return 'fail'; }
+              };
+              window.__musePendingApprovals = function() { return JSON.stringify(approvalItems()); };
+
+              var timer = null;
+              var observer = new MutationObserver(function() {
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(function() {
+                  emitApprovals();
+                  if (window.__museAutoApproveEnabled) window.__museAutoApproveTick && window.__museAutoApproveTick();
+                }, 600);
+              });
+              if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+              setTimeout(function() {
+                emitApprovals();
+                if (window.__museSettingsDue()) window.__museSyncSettingsNow(false);
+              }, 4200);
+            })();
+        """.trimIndent()
+
 }

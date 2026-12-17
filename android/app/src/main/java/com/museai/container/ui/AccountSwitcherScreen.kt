@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
@@ -121,6 +122,11 @@ fun AccountSwitcherScreen(
     onToggleAutoApprove: (Boolean) -> Unit = {},
     keepAliveEnabled: Boolean = true,
     onToggleKeepAlive: (Boolean) -> Unit = {},
+    onApprovalAction: (MuseAccount, Int, Boolean) -> Unit = { _, _, _ -> },
+    onSyncQuota: (MuseAccount) -> Unit = {},
+    onExportAccounts: () -> Unit = {},
+    onImportAccounts: () -> Unit = {},
+    onImportSession: (MuseAccount) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var renamingAccount by remember { mutableStateOf<MuseAccount?>(null) }
@@ -158,7 +164,12 @@ fun AccountSwitcherScreen(
                         onAddAccountClick = onAddAccountClick,
                         onRename = { renamingAccount = it },
                         onReset = { resettingAccount = it },
-                        onDelete = { deletingAccount = it }
+                        onDelete = { deletingAccount = it },
+                        onApprovalAction = onApprovalAction,
+                        onSyncQuota = onSyncQuota,
+                        onExportAccounts = onExportAccounts,
+                        onImportAccounts = onImportAccounts,
+                        onImportSession = onImportSession
                     )
 
                     HomeTab.MONITOR -> MonitorPage(
@@ -349,7 +360,12 @@ private fun AccountsPage(
     onAddAccountClick: () -> Unit,
     onRename: (MuseAccount) -> Unit,
     onReset: (MuseAccount) -> Unit,
-    onDelete: (MuseAccount) -> Unit
+    onDelete: (MuseAccount) -> Unit,
+    onApprovalAction: (MuseAccount, Int, Boolean) -> Unit,
+    onSyncQuota: (MuseAccount) -> Unit,
+    onExportAccounts: () -> Unit,
+    onImportAccounts: () -> Unit,
+    onImportSession: (MuseAccount) -> Unit
 ) {
     val activeCount = remember(accounts) { accounts.count { it.status == AccountStatus.ACTIVE } }
     val newCount = remember(accounts) { accounts.count { it.status == AccountStatus.NEW } }
@@ -421,6 +437,16 @@ private fun AccountsPage(
             }
         }
 
+        item(key = "data_tools", contentType = "data_tools") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DataToolButton("Ekspor akun", onExportAccounts, Modifier.weight(1f))
+                DataToolButton("Impor akun", onImportAccounts, Modifier.weight(1f))
+            }
+        }
+
         if (filteredAccounts.isEmpty()) {
             item(key = "empty_state", contentType = "empty_state") {
                 EmptyAccountsCard(
@@ -442,7 +468,10 @@ private fun AccountsPage(
                     onOpen = { onOpenAccount(account) },
                     onRename = { onRename(account) },
                     onReset = { onReset(account) },
-                    onDelete = { onDelete(account) }
+                    onDelete = { onDelete(account) },
+                    onApprovalAction = { index, allow -> onApprovalAction(account, index, allow) },
+                    onSyncQuota = { onSyncQuota(account) },
+                    onImportSession = { onImportSession(account) }
                 )
             }
         }
@@ -807,6 +836,25 @@ private fun DarkPillFilterDock(
     }
 }
 
+@Composable
+private fun DataToolButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MuseColors.SurfaceWhite,
+        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MuseColors.TealInk,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            maxLines = 1
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountProfileCard(
@@ -817,7 +865,10 @@ private fun AccountProfileCard(
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onReset: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onApprovalAction: (Int, Boolean) -> Unit,
+    onSyncQuota: () -> Unit,
+    onImportSession: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val usageRatio = (account.openCount.toFloat() / maxOpens.coerceAtLeast(1)).coerceIn(0.06f, 1f)
@@ -970,6 +1021,34 @@ private fun AccountProfileCard(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Perbarui Kuota", color = MuseColors.TealInk) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = MuseColors.TealInk
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSyncQuota()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Impor Sesi Terenkripsi", color = MuseColors.LavenderDeep) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MuseColors.LavenderDeep
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onImportSession()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Reset Sesi", color = MuseColors.OrangeInk) },
                             leadingIcon = {
                                 Icon(
@@ -1009,6 +1088,65 @@ private fun AccountProfileCard(
                         .padding(horizontal = 12.dp)
                         .padding(bottom = 8.dp)
                 )
+            }
+
+            account.serviceBadges?.let { badges ->
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (badges.whatsappConnected) CompactTagPill("WhatsApp tersambung", MuseColors.TealSoft, MuseColors.TealInk)
+                    if (badges.connectorsConnectedCount >= 0) CompactTagPill("Connector ${badges.connectorsConnectedCount}", MuseColors.LavenderBg, MuseColors.LavenderDeep)
+                    if (badges.walletMethodsCount >= 0) CompactTagPill("Bayar ${badges.walletMethodsCount}", MuseColors.YellowBg, MuseColors.YellowInk)
+                    if (badges.secureStoreCount >= 0) CompactTagPill("Password ${badges.secureStoreCount}", MuseColors.PinkBg, MuseColors.PinkDeep)
+                    if (badges.devicesCount >= 0) CompactTagPill("Perangkat ${badges.devicesCount}", MuseColors.TealSoft, MuseColors.TealInk)
+                }
+                if (badges.otherDevicesText.isNotBlank()) {
+                    Text(
+                        text = badges.otherDevicesText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                        color = MuseColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp)
+                    )
+                }
+            }
+
+            if (account.pendingApprovals.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Approval Center",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MuseColors.YellowInk
+                    )
+                    account.pendingApprovals.take(3).forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MuseColors.YellowBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.title, style = MaterialTheme.typography.labelMedium, color = MuseColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.summary, style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp), color = MuseColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(onClick = { onApprovalAction(item.index, true) }) { Text("Setujui", color = MuseColors.TealInk) }
+                                    TextButton(onClick = { onApprovalAction(item.index, false) }) { Text("Tolak", color = MuseColors.DangerRed) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Surface(

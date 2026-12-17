@@ -75,6 +75,41 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    private val exportAccountsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(accountRepository.exportAccountsJson().toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(this, "Daftar akun diekspor.", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(this, "Gagal mengekspor: ${it.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private val importAccountsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: return@runCatching
+                val summary = accountRepository.importAccountsJson(raw)
+                if (summary.error != null) {
+                    Toast.makeText(this, "Impor gagal: ${summary.error}", Toast.LENGTH_LONG).show()
+                } else {
+                    accounts = accountRepository.loadAccounts()
+                    Toast.makeText(this, "Impor selesai: ${summary.added} ditambah, ${summary.skipped} dilewati.", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure {
+                Toast.makeText(this, "Impor gagal: ${it.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -268,6 +303,23 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 MuseKeepAliveService.stop(this)
                             }
+                        },
+                        onApprovalAction = { target, index, allow ->
+                            webViewManager.approvalAction(target.id, index, allow)
+                            Toast.makeText(
+                                this,
+                                if (allow) "Approval disetujui." else "Approval ditolak.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onSyncQuota = { target ->
+                            webViewManager.syncQuotaNow(target.id)
+                            Toast.makeText(this, "Memperbarui kuota ${target.label}...", Toast.LENGTH_SHORT).show()
+                        },
+                        onExportAccounts = { exportAccountsLauncher.launch("muse-accounts-export.json") },
+                        onImportAccounts = { importAccountsLauncher.launch(arrayOf("application/json", "text/plain")) },
+                        onImportSession = { target ->
+                            Toast.makeText(this, "Impor sesi terenkripsi belum tersedia di build ini.", Toast.LENGTH_LONG).show()
                         }
                     )
 
@@ -449,6 +501,14 @@ class MainActivity : ComponentActivity() {
             },
             onScheduledTasksUpdated = { tasks ->
                 updateAccountField(account.id) { it.copy(scheduledTasks = tasks) }
+            },
+            onServiceBadges = { badges ->
+                updateAccountField(account.id) { it.copy(serviceBadges = badges) }
+            },
+            onApprovalsDetailed = { items ->
+                updateAccountField(account.id) {
+                    it.copy(pendingApprovals = items, pendingApprovalsCount = items.size)
+                }
             }
         )
         return webViewManager.getOrCreateWebView(
