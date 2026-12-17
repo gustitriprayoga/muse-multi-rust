@@ -267,8 +267,9 @@
     document.body.className = state.sidebar_collapsed ? 'collapsed' : '';
     var pi = document.getElementById('proxyIndicator');
     pi.className = state.proxy_active ? 'on' : 'off';
+    var pNotSet = (state.proxy_status || '').indexOf('Proxy belum diatur') === 0;
     document.getElementById('proxyIndicatorText').textContent =
-      state.proxy_active ? 'Proxy AKTIF' : 'Proxy TIDAK AKTIF';
+      state.proxy_active ? 'Proxy AKTIF' : (pNotSet ? 'Proxy belum diatur' : 'Proxy TIDAK AKTIF');
     var aaToggle = document.getElementById('autoApproveToggle');
     if (aaToggle) {
       var aaOn = !!state.auto_approve;

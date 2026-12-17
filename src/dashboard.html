@@ -289,7 +289,7 @@
         <input id="pxSshPort" placeholder="Port SSH" type="number">
         <input id="pxLocalPort" placeholder="Port lokal" type="number">
         <input id="pxUser" placeholder="User SSH">
-        <input id="pxPassword" placeholder="Password SSH (tidak disimpan)" type="password" style="grid-column:span 2">
+        <input id="pxPassword" placeholder="Password SSH (disimpan lokal, kosongkan bila tetap)" type="password" style="grid-column:span 2">
       </div>
       <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
       <div class="note">Password hanya dipakai selama app jalan dan tidak disimpan.</div>
@@ -415,7 +415,8 @@
 
     var pActive = !!s.proxy_active;
     var ps = document.getElementById('proxyState');
-    ps.textContent = pActive ? 'AKTIF' : 'TIDAK AKTIF';
+    var pNotSet = (s.proxy_status || '').indexOf('Proxy belum diatur') === 0;
+    ps.textContent = pActive ? 'AKTIF' : (pNotSet ? 'BELUM DIATUR' : 'TIDAK AKTIF');
     ps.style.color = pActive ? '#2fbf71' : '#ef476f';
     document.getElementById('proxyNote').textContent =
       (s.proxy_status || '') +

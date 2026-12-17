@@ -1063,18 +1063,24 @@ struct Store {
     first_launch_at: u64,
     #[serde(default)]
     last_launch_at: u64,
-    /// Proxy SSH SOCKS5 tertanam (bisa diubah manual di sidebar).
-    /// Autentikasi memakai kunci SSH app, bukan password tertanam.
-    #[serde(default = "default_true")]
+    /// Proxy SSH SOCKS5 diisi manual oleh pengguna dan disimpan lokal.
+    #[serde(default)]
     proxy_enabled: bool,
-    #[serde(default = "default_proxy_host")]
+    #[serde(default)]
     proxy_host: String,
     #[serde(default = "default_ssh_port")]
     proxy_ssh_port: u16,
-    #[serde(default = "default_proxy_user")]
+    #[serde(default)]
     proxy_user: String,
     #[serde(default = "default_local_port")]
     proxy_local_port: u16,
+    /// Password SSH disimpan hanya di accounts.json lokal (%APPDATA%),
+    /// tidak pernah dikirim ke UI/log/jaringan selain sesi SSH.
+    #[serde(default)]
+    proxy_password: String,
+    /// 0 = data lama (sebelum proxy manual); dibersihkan sekali saat load.
+    #[serde(default)]
+    proxy_config_version: u32,
     #[serde(default)]
     sidebar_collapsed: bool,
     #[serde(default = "default_github_repo")]
@@ -1084,15 +1090,12 @@ struct Store {
     auto_approve: bool,
 }
 
-fn default_true() -> bool { true }
 fn default_github_repo() -> String { "gustitriprayoga/muse-multi-rust".into() }
-fn default_proxy_host() -> String { "127.0.0.1".into() }
-fn default_proxy_user() -> String { "root".into() }
 fn default_ssh_port() -> u16 { 22 }
 fn default_local_port() -> u16 { 1081 }
 
-/// Proxy SSH SOCKS5 manual: host/port/user diisi pengguna di sidebar.
-/// Password hanya di memori selama app jalan, tidak disimpan ke disk.
+/// Proxy SSH SOCKS5 manual: host/port/user/password diisi pengguna di UI.
+/// Tidak ada nilai proxy yang ditanam di aplikasi.
 fn hidden_command(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     #[cfg(windows)]
@@ -1112,7 +1115,7 @@ fn start_proxy(
     let user = store.proxy_user.trim();
     if host.is_empty() || user.is_empty() {
         return (None,
-            "Proxy belum diisi. Isi host, port SSH, user, dan password di Pengaturan Proxy.".into(),
+            "Proxy belum diatur. Isi host, port SSH, user, dan password di Pengaturan Proxy.".into(),
             String::new());
     }
     let local_port = store.proxy_local_port;
@@ -1624,11 +1627,26 @@ fn load_store(dir: &PathBuf) -> Store {
                         acc.approval_status = "idle".into();
                     }
                 }
-                if store.proxy_host.trim().is_empty() {
-                    store.proxy_host = default_proxy_host();
+                // Versi lama mengisi proxy otomatis saat pertama kali jalan.
+                // Bersihkan sekali agar tidak ada yang memakai proxy bawaan;
+                // pengguna mengisi ulang secara manual di Pengaturan Proxy.
+                if store.proxy_config_version == 0 {
+                    store.proxy_host.clear();
+                    store.proxy_user.clear();
+                    store.proxy_password.clear();
                     store.proxy_ssh_port = default_ssh_port();
-                    store.proxy_user = default_proxy_user();
-                    store.proxy_enabled = true;
+                    store.proxy_local_port = default_local_port();
+                    store.proxy_enabled = false;
+                    store.proxy_config_version = 1;
+                }
+                if store.proxy_host.trim().is_empty() || store.proxy_user.trim().is_empty() {
+                    store.proxy_enabled = false;
+                }
+                if store.proxy_ssh_port == 0 {
+                    store.proxy_ssh_port = default_ssh_port();
+                }
+                if store.proxy_local_port == 0 {
+                    store.proxy_local_port = default_local_port();
                 }
                 return store;
             }
@@ -1641,11 +1659,13 @@ fn load_store(dir: &PathBuf) -> Store {
         launch_count: 0,
         first_launch_at: 0,
         last_launch_at: 0,
-        proxy_enabled: true,
-        proxy_host: default_proxy_host(),
+        proxy_enabled: false,
+        proxy_host: String::new(),
         proxy_ssh_port: default_ssh_port(),
-        proxy_user: default_proxy_user(),
-        proxy_local_port: 1081,
+        proxy_user: String::new(),
+        proxy_local_port: default_local_port(),
+        proxy_password: String::new(),
+        proxy_config_version: 1,
         sidebar_collapsed: false,
         github_repo: default_github_repo(),
         auto_approve: false,
@@ -2336,61 +2356,96 @@ impl App {
                 self.store.proxy_user =
                     msg["user"].as_str().unwrap_or("").trim().to_string();
                 self.store.proxy_ssh_port =
-                    msg["ssh_port"].as_u64().unwrap_or(22) as u16;
+                    msg["ssh_port"].as_u64().unwrap_or(22).clamp(1, 65535) as u16;
                 self.store.proxy_local_port =
-                    msg["local_port"].as_u64().unwrap_or(1081) as u16;
-                self.proxy_password =
-                    msg["password"].as_str().unwrap_or("").to_string();
-                self.store.proxy_enabled = true;
+                    msg["local_port"].as_u64().unwrap_or(1081).clamp(1, 65535) as u16;
+                // Password kosong = pertahankan yang sudah tersimpan lokal.
+                let password = msg["password"].as_str().unwrap_or("");
+                if !password.is_empty() {
+                    self.proxy_password = password.to_string();
+                    self.store.proxy_password = password.to_string();
+                }
+                self.store.proxy_config_version = 1;
+                let configured = !self.store.proxy_host.is_empty()
+                    && !self.store.proxy_user.is_empty();
+                self.store.proxy_enabled = configured;
                 save_store(&self.dir, &self.store);
                 if let Some(mut child) = self.proxy_child.take() {
                     let _ = child.kill();
                 }
-                let (child, status, pubkey) =
-                    start_proxy(&self.dir, &self.store, &self.proxy_password.clone());
-                self.proxy_active = child.is_some();
-                self.proxy_child = child;
-                self.proxy_status = status.clone();
-                self.proxy_pubkey = pubkey;
-                self.log_proxy(&format!(
-                    "Simpan pengaturan proxy {}@{}:{} (lokal {})",
-                    self.store.proxy_user, self.store.proxy_host,
-                    self.store.proxy_ssh_port, self.store.proxy_local_port));
-                self.log_proxy(&status);
-                if self.proxy_active {
-                    // Muat ulang semua akun agar langsung lewat proxy,
-                    // tanpa restart app (password hanya di memori).
-                    self.views.clear();
-                    self.contexts.clear();
-                    let ids: Vec<String> =
-                        self.store.accounts.iter().map(|a| a.id.clone()).collect();
-                    for id in &ids {
-                        self.ensure_view(id);
-                    }
-                    self.show_current();
+                if !configured {
+                    self.proxy_active = false;
+                    self.proxy_status =
+                        "Proxy belum diatur. Isi host, port SSH, user, dan password di Pengaturan Proxy."
+                            .into();
+                    self.proxy_pubkey = String::new();
+                    self.log_proxy("Proxy belum diatur (host/user kosong).");
                     self.update_message =
-                        "Proxy aktif, semua akun dimuat ulang lewat proxy.".into();
+                        "Proxy belum diatur. Aplikasi tetap berjalan tanpa proxy.".into();
+                    self.push_state();
                 } else {
-                    self.update_message =
-                        "Pengaturan disimpan, tapi tunnel belum aktif. Periksa isiannya.".into();
+                    let (child, status, pubkey) =
+                        start_proxy(&self.dir, &self.store, &self.proxy_password.clone());
+                    self.proxy_active = child.is_some();
+                    self.proxy_child = child;
+                    self.proxy_status = status.clone();
+                    self.proxy_pubkey = pubkey;
+                    self.log_proxy(&format!(
+                        "Simpan pengaturan proxy {}@{}:{} (lokal {})",
+                        self.store.proxy_user, self.store.proxy_host,
+                        self.store.proxy_ssh_port, self.store.proxy_local_port));
+                    self.log_proxy(&status);
+                    if self.proxy_active {
+                        // Muat ulang semua akun agar langsung lewat proxy.
+                        self.views.clear();
+                        self.contexts.clear();
+                        let ids: Vec<String> =
+                            self.store.accounts.iter().map(|a| a.id.clone()).collect();
+                        for id in &ids {
+                            self.ensure_view(id);
+                        }
+                        self.show_current();
+                        self.update_message =
+                            "Proxy aktif, semua akun dimuat ulang lewat proxy.".into();
+                    } else {
+                        self.update_message =
+                            "Pengaturan disimpan, tapi tunnel belum aktif. Periksa isiannya.".into();
+                    }
+                    self.push_state();
                 }
-                self.push_state();
             }
             Some("toggle_proxy") => {
-                self.store.proxy_enabled = !self.store.proxy_enabled;
-                save_store(&self.dir, &self.store);
-                if self.store.proxy_enabled {
-                    if self.proxy_child.is_none() {
-                        let (child, status, pubkey) = start_proxy(&self.dir, &self.store, &self.proxy_password.clone());
-                        self.proxy_active = child.is_some();
-                        self.proxy_child = child;
-                        self.proxy_status = status.clone();
-                        self.proxy_pubkey = pubkey;
-                        self.log_proxy(&status);
+                if !self.store.proxy_enabled {
+                    let configured = !self.store.proxy_host.trim().is_empty()
+                        && !self.store.proxy_user.trim().is_empty();
+                    if !configured {
+                        self.proxy_active = false;
+                        self.proxy_status =
+                            "Proxy belum diatur. Isi host, port SSH, user, dan password di Pengaturan Proxy."
+                                .into();
+                        self.log_proxy("Proxy belum diatur (host/user kosong).");
+                        self.update_message =
+                            "Proxy belum diatur. Aplikasi tetap berjalan tanpa proxy.".into();
+                        self.push_state();
+                    } else {
+                        self.store.proxy_enabled = true;
+                        save_store(&self.dir, &self.store);
+                        if self.proxy_child.is_none() {
+                            let (child, status, pubkey) = start_proxy(
+                                &self.dir, &self.store, &self.proxy_password.clone());
+                            self.proxy_active = child.is_some();
+                            self.proxy_child = child;
+                            self.proxy_status = status.clone();
+                            self.proxy_pubkey = pubkey;
+                            self.log_proxy(&status);
+                        }
+                        self.update_message =
+                            "Proxy dinyalakan. Tutup & buka lagi app agar semua akun lewat proxy.".into();
+                        self.push_state();
                     }
-                    self.update_message =
-                        "Proxy dinyalakan. Tutup & buka lagi app agar semua akun lewat proxy.".into();
                 } else {
+                    self.store.proxy_enabled = false;
+                    save_store(&self.dir, &self.store);
                     if let Some(mut child) = self.proxy_child.take() {
                         let _ = child.kill();
                     }
@@ -2399,8 +2454,8 @@ impl App {
                     self.log_proxy("Proxy dimatikan manual.");
                     self.update_message =
                         "Proxy dimatikan. Tutup & buka lagi app agar berlaku.".into();
+                    self.push_state();
                 }
-                self.push_state();
             }
             Some("toggle_auto_approve") | Some("set_auto_approve") => {
                 let value = msg["value"]
@@ -2600,10 +2655,22 @@ fn main() {
         .build(&event_loop)
         .expect("gagal membuat window");
 
-    let (proxy_child, proxy_status, proxy_pubkey) = if store.proxy_enabled {
-        start_proxy(&dir, &store, "")
+    let proxy_configured =
+        !store.proxy_host.trim().is_empty() && !store.proxy_user.trim().is_empty();
+    let saved_proxy_password = store.proxy_password.clone();
+    let (proxy_child, proxy_status, proxy_pubkey) = if store.proxy_enabled && proxy_configured {
+        start_proxy(&dir, &store, &saved_proxy_password)
     } else {
-        (None, "Proxy mati (IP langsung).".to_string(), String::new())
+        (
+            None,
+            if proxy_configured {
+                "Proxy mati (IP langsung).".to_string()
+            } else {
+                "Proxy belum diatur. Isi host, port SSH, user, dan password di Pengaturan Proxy."
+                    .to_string()
+            },
+            String::new(),
+        )
     };
 
     let mut app = App {
@@ -2629,7 +2696,7 @@ fn main() {
         proxy_child,
         proxy_status,
         proxy_pubkey,
-        proxy_password: String::new(),
+        proxy_password: saved_proxy_password,
         proxy_log: Vec::new(),
         scan_tick: 0,
     };
@@ -2787,6 +2854,66 @@ exit 1
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("target-update/release/muse-multi-akun.exe"),
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_is_manual_and_persisted_locally() {
+        let base = serde_json::json!({
+            "accounts": [{ "id": "acc1", "name": "Akun 1", "color": "#4f7cff" }],
+            "active": "acc1",
+            "next_id": 2
+        });
+        let fresh: Store = serde_json::from_value(base).unwrap();
+        assert!(fresh.proxy_host.is_empty());
+        assert!(fresh.proxy_user.is_empty());
+        assert!(fresh.proxy_password.is_empty());
+        assert_eq!(fresh.proxy_ssh_port, 22);
+        assert!(!fresh.proxy_enabled);
+
+        let dir = std::env::temp_dir().join(format!("muse-proxy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "accounts": [{ "id": "acc1", "name": "Akun 1", "color": "#4f7cff" }],
+            "active": "acc1",
+            "next_id": 2,
+            "proxy_enabled": true,
+            "proxy_host": "old.example.invalid",
+            "proxy_ssh_port": 1234,
+            "proxy_user": "root",
+            "proxy_password": "secret",
+            "proxy_local_port": 1082,
+            "proxy_config_version": 0
+        });
+        std::fs::write(dir.join("accounts.json"), legacy.to_string()).unwrap();
+        let mut loaded = load_store(&dir);
+        assert!(loaded.proxy_host.is_empty());
+        assert!(loaded.proxy_user.is_empty());
+        assert!(loaded.proxy_password.is_empty());
+        assert_eq!(loaded.proxy_ssh_port, 22);
+        assert_eq!(loaded.proxy_local_port, 1081);
+        assert!(!loaded.proxy_enabled);
+        assert_eq!(loaded.proxy_config_version, 1);
+
+        loaded.proxy_host = "vps.mine.example".into();
+        loaded.proxy_user = "me".into();
+        loaded.proxy_password = "pw".into();
+        loaded.proxy_ssh_port = 2222;
+        loaded.proxy_enabled = true;
+        loaded.proxy_config_version = 1;
+        save_store(&dir, &loaded);
+        let again = load_store(&dir);
+        assert_eq!(again.proxy_host, "vps.mine.example");
+        assert_eq!(again.proxy_user, "me");
+        assert_eq!(again.proxy_password, "pw");
+        assert_eq!(again.proxy_ssh_port, 2222);
+        assert!(again.proxy_enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
