@@ -1,0 +1,1833 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+#[allow(unused_imports)]
+use tao::dpi::LogicalPosition;
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, StartCause, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use wry::{dpi, NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
+
+const SIDEBAR_W: f64 = 240.0;
+const HOME_URL: &str = "https://muse.ai";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const COLORS: [&str; 8] = [
+    "#4f7cff", "#e05d8f", "#2fbf71", "#f39c3c", "#9b5de5", "#00b8c4", "#ef476f", "#7f9c2e",
+];
+
+/// Script yang disuntikkan ke tiap webview akun muse.ai.
+///
+/// Tugasnya hanya membaca identitas akun yang sedang login (nama/email yang
+/// ditampilkan halaman / dikembalikan endpoint profil) dan status login,
+/// lalu melaporkannya ke aplikasi lewat IPC. Script ini tidak membaca
+/// password, token, atau isi percakapan.
+const DETECTION_JS: &str = r##"
+(function () {
+  if (window.__museMultiInstalled) return;
+  window.__museMultiInstalled = true;
+  var ACCOUNT_ID = "__ACCOUNT_ID__";
+  window.__checkProxy = function () {
+    var done = function (ip, ok) {
+      try { window.ipc.postMessage(JSON.stringify({ type: "proxy_result", id: ACCOUNT_ID, ip: ip || "", ok: !!ok })); } catch (e) {}
+    };
+    fetch("https://api.ipify.org?format=json", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { done(j && j.ip, !!(j && j.ip)); })
+      .catch(function () {
+        fetch("https://api64.ipify.org?format=json", { cache: "no-store" })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { done(j && j.ip, !!(j && j.ip)); })
+          .catch(function () { done("", false); });
+      });
+  };
+  var lastSent = "";
+  var lastFetch = 0;
+  var foundIdentity = false;
+  var debugLines = [];
+  var extraDebug = [];
+  var GENERIC = ["muse", "log in", "login", "sign in", "sign up", "settings",
+    "pengaturan", "new chat", "chat baru", "profile", "profil", "account",
+    "akun", "home", "beranda", "search", "cari", "help", "bantuan"];
+
+  function cleanName(v) {
+    if (typeof v !== "string") return "";
+    v = v.trim().replace(/\s+/g, " ");
+    if (v.length < 2 || v.length > 60) return "";
+    if (v.indexOf("@") >= 0 || v.indexOf("http") === 0) return "";
+    if (!/[A-Za-zÀ-ÿ]/.test(v)) return "";
+    if (GENERIC.indexOf(v.toLowerCase()) >= 0) return "";
+    // Tolak ID/nama sesi: UUID, hex panjang, token tanpa spasi berdigit.
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return "";
+    if (/^[0-9a-f-]{20,}$/i.test(v)) return "";
+    if (!/\s/.test(v) && v.length > 24 && /[0-9]/.test(v)) return "";
+    if (/session|chat|conversation|thread/i.test(v) && /[0-9]/.test(v)) return "";
+    return v;
+  }
+  function cleanEmail(v) {
+    if (typeof v !== "string") return "";
+    var m = v.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    if (!m) return "";
+    var email = m[0].toLowerCase();
+    if (email.split("@")[0].length < 2) return "";
+    return email;
+  }
+  function nameFromEmail(email) {
+    var local = email.split("@")[0].replace(/[0-9]+$/, "");
+    var parts = local.split(/[._-]+/).filter(function (p) { return p.length > 1; });
+    if (!parts.length) return "";
+    return parts.map(function (p) {
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    }).join(" ");
+  }
+  function normKey(k) { return String(k).toLowerCase().replace(/[_-]/g, ""); }
+
+  // Cari pasangan nama/email di dalam objek JSON.
+  // Nama tanpa email hanya diterima bila allowUnpaired (endpoint profil).
+  var SKIP_KEYS = /^(session|sessions|chat|chats|conversation|conversations|thread|threads|assistant|agent|workspace|project|vm|device|channel|message|messages|history)$/i;
+  function deepFind(obj, depth, out, allowUnpaired, path) {
+    if (!obj || typeof obj !== "object" || depth > 5) return;
+    path = path || "";
+    if (Array.isArray(obj)) {
+      for (var i = 0; i < Math.min(obj.length, 20); i++) {
+        deepFind(obj[i], depth + 1, out, allowUnpaired, path);
+      }
+      return;
+    }
+    var directName = "", directEmail = "", first = "", last = "", nameRank = 0;
+    for (var k in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+      var nk = normKey(k), v = obj[k];
+      if (nk === "email" || nk === "emailaddress" || nk === "mail") {
+        directEmail = directEmail || cleanEmail(v);
+      } else if (nk === "displayname" || nk === "fullname" || nk === "name" || nk === "username") {
+        var rank = nk === "username" ? 1 : (nk === "name" ? 2 : 3);
+        var cand = cleanName(v);
+        if (cand && rank > nameRank) { directName = cand; nameRank = rank; }
+      } else if (nk === "firstname" || nk === "givenname") {
+        first = cleanName(v);
+      } else if (nk === "lastname" || nk === "familyname") {
+        last = cleanName(v);
+      }
+    }
+    if (!directName && first) directName = cleanName(first + " " + last);
+    if (directEmail && !out.email) out.email = directEmail;
+    var identityPath = path === "" || /user|profile|account|viewer|owner|me/i.test(path);
+    if (directName && !out.name && (directEmail || (allowUnpaired && identityPath))) {
+      out.name = directName;
+    }
+    for (var k2 in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k2)) continue;
+      if (SKIP_KEYS.test(k2)) continue;
+      var v2 = obj[k2];
+      if (v2 && typeof v2 === "object") {
+        deepFind(v2, depth + 1, out, allowUnpaired, path + "/" + k2);
+      }
+    }
+  }
+
+
+  // Identitas & usage dari respons API yang dimuat halaman Muse sendiri.
+  // Hanya field username/nama/email/plan/usage yang diambil; token dan isi
+  // percakapan tidak pernah dibaca atau dikirim ke aplikasi.
+  var netIdentity = { name: "", email: "", username: "" };
+  var netUsage = { plan: "", used: -1, reset: "", extra: "" };
+  var netLog = [];
+  function logNet(line) {
+    if (netLog.indexOf(line) < 0 && netLog.length < 60) netLog.push(line);
+  }
+  function keyPaths(obj, depth, prefix, acc) {
+    if (!obj || typeof obj !== "object" || depth > 2 || acc.length > 40) return acc;
+    if (Array.isArray(obj)) {
+      if (obj.length) keyPaths(obj[0], depth + 1, prefix + "[]", acc);
+      return acc;
+    }
+    for (var k in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+      var path = prefix ? prefix + "." + k : k;
+      acc.push(path);
+      if (obj[k] && typeof obj[k] === "object") keyPaths(obj[k], depth + 1, path, acc);
+    }
+    return acc;
+  }
+
+  function planLabel(v) {
+    if (typeof v !== "string") return "";
+    var s = v.trim();
+    if (/HATCH_FREE|FREE/i.test(s)) return "Free";
+    if (/TIER_1|POWER/i.test(s)) return "Power";
+    if (/TIER_2|MAXIMUM|MAX/i.test(s)) return "Maximum";
+    if (/^(free|power|maximum|pro|plus)$/i.test(s)) {
+      return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+    }
+    return "";
+  }
+  function deepUsage(obj, depth) {
+    if (!obj || typeof obj !== "object" || depth > 6) return;
+    if (Array.isArray(obj)) {
+      for (var i = 0; i < Math.min(obj.length, 20); i++) deepUsage(obj[i], depth + 1);
+      return;
+    }
+    for (var k in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+      var nk = normKey(k), v = obj[k];
+      if ((nk === "percentused" || nk === "usagepercent" || nk === "usedpercent" ||
+           nk === "weeklypercentused" || nk === "allowancepercentused") &&
+          typeof v === "number" && v >= 0 && v <= 100) {
+        netUsage.used = v;
+      } else if ((nk === "percentremaining" || nk === "remainingpercent" ||
+                  nk === "percentleft") && typeof v === "number" && v >= 0 && v <= 100) {
+        netUsage.used = 100 - v;
+      } else if (nk === "tier" || nk === "plan" || nk === "subscriptiontier" ||
+                 nk === "producttier" || nk === "plantier") {
+        var pl = planLabel(v);
+        if (pl) netUsage.plan = pl;
+      } else if (nk === "resetsat" || nk === "resetat" || nk === "allowanceresetsat" ||
+                 nk === "weeklyresetsat" || nk === "resettime") {
+        if (typeof v === "string" && v.length < 60) netUsage.reset = v;
+        else if (typeof v === "number" && v > 1000000000) {
+          netUsage.reset = new Date(v * (v < 10000000000 ? 1000 : 1)).toISOString();
+        }
+      } else if (nk === "topuplabel" || nk === "additionaltokenslabel" ||
+                 nk === "extratokenslabel") {
+        if (typeof v === "string" && v.length < 80) netUsage.extra = v;
+      }
+      if (v && typeof v === "object" && !/^(chat|chats|message|messages|history|conversation|conversations)$/i.test(k)) {
+        deepUsage(v, depth + 1);
+      }
+    }
+  }
+  function scanPayload(json, source) {
+    try {
+      var before = JSON.stringify(netIdentity) + JSON.stringify(netUsage);
+      var out = { name: "", email: "" };
+      deepFind(json, 0, out, false);
+      // username eksplisit dari objek user/profile/account/viewer
+      (function findUsername(o, depth, path) {
+        if (!o || typeof o !== "object" || depth > 5 || netIdentity.username) return;
+        if (Array.isArray(o)) {
+          o.slice(0, 20).forEach(function (x) { findUsername(x, depth + 1, path); });
+          return;
+        }
+        for (var k in o) {
+          if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+          if (SKIP_KEYS.test(k)) continue;
+          var nk = normKey(k), v = o[k];
+          if ((nk === "username" || nk === "handle" || nk === "screenname") &&
+              typeof v === "string" && cleanName(v) &&
+              /user|profile|account|viewer|owner|me/i.test(path + "/" + k)) {
+            netIdentity.username = v.trim();
+          }
+          if (v && typeof v === "object") findUsername(v, depth + 1, path + "/" + k);
+        }
+      })(json, 0, "");
+      if (out.email) netIdentity.email = out.email;
+      if (out.name) netIdentity.name = out.name;
+      deepUsage(json, 0);
+      var after = JSON.stringify(netIdentity) + JSON.stringify(netUsage);
+      if (after !== before) {
+        debugLines.push("net:" + source + ":user=" + (netIdentity.username || netIdentity.email ? 1 : 0) +
+          ",usage=" + (netUsage.used >= 0 ? 1 : 0));
+        scan(false);
+      }
+    } catch (e) {}
+  }
+  try {
+    var origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function () {
+        var url = "";
+        try { url = String((arguments[0] && arguments[0].url) || arguments[0] || ""); } catch (e) {}
+        return origFetch.apply(this, arguments).then(function (res) {
+          try {
+            var ct = res.headers.get("content-type") || "";
+            if (ct.indexOf("json") >= 0) {
+              res.clone().text().then(function (txt) {
+                if (txt && txt.length < 800000) {
+                  try {
+                    var json = JSON.parse(txt);
+                    logNet("net:" + url.split("?")[0].slice(-70) + ":" + res.status +
+                      ":keys=" + keyPaths(json, 0, "", []).slice(0, 25).join(","));
+                    scanPayload(json, url.split("?")[0].slice(-60));
+                  } catch (e) {}
+                }
+              }).catch(function () {});
+            }
+          } catch (e) {}
+          return res;
+        });
+      };
+    }
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__museMultiUrl = String(url || "");
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      this.addEventListener("load", function () {
+        try {
+          var txt = this.responseText || "";
+          if (txt && txt.length < 800000 && txt.trim().charAt(0) === "{") {
+            var json = JSON.parse(txt);
+            logNet("xhr:" + (this.__museMultiUrl || "").split("?")[0].slice(-70) +
+              ":keys=" + keyPaths(json, 0, "", []).slice(0, 25).join(","));
+            scanPayload(json, (this.__museMultiUrl || "").split("?")[0].slice(-60));
+          }
+        } catch (e) {}
+      });
+      return origSend.apply(this, arguments);
+    };
+  } catch (e) {}
+
+  // Usage dari teks halaman (Settings -> Usage) sebagai cadangan.
+  function scanDomUsage(out) {
+    try {
+      var text = (document.body && document.body.innerText || "").slice(0, 60000);
+      var m = text.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(used|terpakai|digunakan)/i);
+      if (m) out.used = parseFloat(m[1].replace(",", "."));
+      if (out.used < 0) {
+        m = text.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(remaining|left|tersisa|sisa)/i);
+        if (m) out.used = 100 - parseFloat(m[1].replace(",", "."));
+      }
+      m = text.match(/additional tokens[^\n]{0,60}|token tambahan[^\n]{0,60}|[\d.,]+\s*[BMK]?\s*tokens?\s*(left|remaining|tersisa)/i);
+      if (m && !out.extra) out.extra = m[0].trim().slice(0, 80);
+      m = text.match(/(resets?|reset|diperbarui)[^\n]{0,50}/i);
+      if (m && !out.reset && /\d/.test(m[0])) out.reset = m[0].trim().slice(0, 80);
+    } catch (e) {}
+  }
+
+  function scanStorage(out) {
+    [window.localStorage, window.sessionStorage].forEach(function (store) {
+      if (!store) return;
+      try {
+        for (var i = 0; i < store.length; i++) {
+          var key = store.key(i) || "";
+          if (!/user|profile|account|auth|viewer/i.test(key)) continue;
+          if (/token|password|secret|credential|refresh/i.test(key)) continue;
+          var raw = store.getItem(key);
+          if (!raw || raw.length > 200000) continue;
+          try {
+            deepFind(JSON.parse(raw), 0, out, false);
+            debugLines.push("storage:" + key.slice(0, 60) +
+              ":email=" + (out.email ? 1 : 0) + ",name=" + (out.name ? 1 : 0));
+          } catch (e) {}
+          if (out.email && out.name) return;
+        }
+      } catch (e) {}
+    });
+  }
+
+  function scanDom(out) {
+    try {
+      var areas = document.querySelectorAll(
+        "[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
+      var texts = [document.title || ""];
+      areas.forEach(function (el) {
+        if (el.innerText) texts.push(el.innerText.slice(0, 2000));
+        var label = el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"));
+        if (label) texts.push(label);
+      });
+      document.querySelectorAll("img[alt]").forEach(function (img) {
+        texts.push(img.getAttribute("alt") || "");
+      });
+      for (var i = 0; i < texts.length; i++) {
+        var email = cleanEmail(texts[i]);
+        if (email) {
+          if (!out.email) out.email = email;
+          // Nama akun biasanya tepat di atas/bawah email di profil/settings.
+          if (!out.name) {
+            var lines = texts[i].split("\n").map(function (s) { return s.trim(); })
+              .filter(Boolean);
+            for (var j = 0; j < lines.length; j++) {
+              if (lines[j].indexOf(email) >= 0) {
+                var cand = cleanName(lines[j - 1] || "") || cleanName(lines[j + 1] || "");
+                if (cand) out.name = cand;
+                break;
+              }
+            }
+          }
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+
+  function scanScripts(out) {
+    try {
+      var scripts = document.querySelectorAll("script");
+      for (var i = 0; i < scripts.length; i++) {
+        var text = scripts[i].textContent || "";
+        if (text.length < 20 || text.indexOf("@") < 0) continue;
+        var m = text.match(/[A-Za-z0-9._%+-]{2,}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g);
+        if (!m) continue;
+        for (var j = 0; j < m.length; j++) {
+          var email = cleanEmail(m[j]);
+          if (!email || /example|sentry|wixpress|schema\.org/i.test(email)) continue;
+          var idx = text.indexOf(m[j]);
+          var win = text.slice(Math.max(0, idx - 800), idx + 800);
+          if (!out.email) out.email = email;
+          if (!out.name) {
+            var nm = win.match(/"(?:display_?name|full_?name|name|username)"\s*:\s*"([^"\\]{2,60})"/i);
+            var cand = nm ? cleanName(nm[1]) : "";
+            if (cand) out.name = cand;
+          }
+          extraDebug.push("script:email=1,name=" + (out.name ? 1 : 0));
+          return;
+        }
+      }
+    } catch (e) {}
+  }
+
+  function fetchProfile(out) { return Promise.resolve(); }
+
+  function detectStatus(hasIdentity) {
+    try {
+      var path = (location.pathname || "").toLowerCase();
+      var password = document.querySelector("input[type='password']");
+      var buttons = Array.prototype.slice.call(
+        document.querySelectorAll("button, a")).slice(0, 80);
+      var loginButton = buttons.some(function (b) {
+        var t = (b.innerText || "").trim().toLowerCase();
+        return /^(log in|login|sign in|masuk|continue with google|lanjutkan dengan google|continue with apple)$/.test(t);
+      });
+      var composer = document.querySelector(
+        "textarea, [contenteditable='true'], [role='textbox']");
+      if (hasIdentity) return "login";
+      if (/login|signin|sign-in|auth/.test(path) || password || loginButton) {
+        return composer && !password && !/login|signin|auth/.test(path)
+          ? "login" : "perlu_login";
+      }
+      if (composer) return "login";
+    } catch (e) {}
+    return "memeriksa";
+  }
+
+
+  var settingsAttempts = 0;
+  function findClickable(pattern) {
+    var els = document.querySelectorAll("button, [role='button'], a");
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var label = (el.getAttribute("aria-label") || "") + " " +
+                  (el.getAttribute("title") || "") + " " +
+                  (el.innerText || "").trim().slice(0, 60);
+      if (pattern.test(label)) return el;
+    }
+    return null;
+  }
+  function buttonLabels() {
+    var out = [];
+    document.querySelectorAll("button, [role='button']").forEach(function (el) {
+      var label = ((el.getAttribute("aria-label") || el.getAttribute("title") ||
+        (el.innerText || "").trim().slice(0, 40)) || "").trim();
+      if (label && /setting|menu|profile|account|usage|general|upgrade|subscription|pengaturan|akun|profil|umum/i.test(label)
+          && out.indexOf(label) < 0) out.push(label);
+    });
+    return out.slice(0, 30);
+  }
+  function tryOpenSettings() {
+    if (settingsAttempts >= 8) return;
+    if (netUsage.used >= 0 && (netIdentity.name || netIdentity.username)) return;
+    if (detectStatus(!!(netIdentity.email || netIdentity.username)) !== "login") return;
+    settingsAttempts++;
+    extraDebug.push("buttons=" + buttonLabels().join("~"));
+    var btn = findClickable(/settings|pengaturan/i) ||
+              findClickable(/^(menu|profile|account|profil|akun)$/i);
+    if (!btn) {
+      extraDebug.push("settings-button:not-found#" + settingsAttempts);
+      scan(false); return;
+    }
+    extraDebug.push("settings-button:clicked#" + settingsAttempts);
+    btn.click();
+    setTimeout(function () {
+      var general = findClickable(/general|usage|umum|penggunaan/i);
+      if (general) general.click();
+      setTimeout(function () {
+        scan(true);
+        // Tutup lagi panel Settings yang kita buka.
+        var close = findClickable(/^(close|tutup|done|selesai)$/i);
+        if (close) close.click();
+        else document.dispatchEvent(new KeyboardEvent("keydown",
+          { key: "Escape", bubbles: true }));
+        setTimeout(function () { scan(false); }, 600);
+      }, 1200);
+    }, 1000);
+  }
+
+  function scan(force) {
+    if (!/(^|\.)muse\.ai$/.test(location.hostname)) return;
+    var out = { name: "", email: "" };
+    debugLines = netLog.slice().concat(extraDebug);
+    try {
+      var keys = [];
+      for (var i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+      debugLines.push("storage-keys=" + keys.join(",").slice(0, 500));
+    } catch (e) {}
+    scanStorage(out);
+    scanDom(out);
+    if (!out.email || !out.name) scanScripts(out);
+    debugLines.push("dom:email=" + (out.email ? 1 : 0));
+    var now = Date.now();
+    var fetchDue = force || (now - lastFetch > (foundIdentity ? 60000 : 20000));
+    var finish = function () {
+      if (netIdentity.email && !out.email) out.email = netIdentity.email;
+      if (netIdentity.name && !out.name) out.name = netIdentity.name;
+      if (!out.name && netIdentity.username) out.name = netIdentity.username;
+      if (!out.name && out.email) out.name = nameFromEmail(out.email);
+      var usage = { plan: netUsage.plan, used: netUsage.used,
+                    reset: netUsage.reset, extra: netUsage.extra };
+      if (usage.used < 0 || !usage.extra) scanDomUsage(usage);
+      out.username = netIdentity.username || "";
+      out.plan = usage.plan || "";
+      out.usageUsed = usage.used;
+      out.usageReset = usage.reset || "";
+      out.usageExtra = usage.extra || "";
+      var status = detectStatus(!!(out.name || out.email));
+      if (out.name || out.email) foundIdentity = true;
+      var payload = {
+        type: "detected", id: ACCOUNT_ID,
+        name: out.name || "", email: out.email || "", status: status,
+        username: out.username || "", plan: out.plan || "",
+        usage_used: (typeof out.usageUsed === "number" ? out.usageUsed : -1),
+        usage_reset: out.usageReset || "", usage_extra: out.usageExtra || "",
+        debug: debugLines.join(" | ").slice(0, 3500)
+      };
+      var sig = JSON.stringify(payload);
+      if (sig !== lastSent && window.ipc && window.ipc.postMessage) {
+        lastSent = sig;
+        window.ipc.postMessage(sig);
+      }
+    };
+    if (fetchDue && !(out.name && out.email)) {
+      lastFetch = now;
+      fetchProfile(out).then(finish).catch(finish);
+    } else {
+      finish();
+    }
+  }
+
+  window.__museMultiScan = function () { lastSent = ""; scan(true); };
+  setTimeout(function () { scan(true); }, 1500);
+  setTimeout(tryOpenSettings, 6000);
+  setInterval(tryOpenSettings, 20000);
+  setInterval(function () { scan(false); }, 4000);
+})();
+"##;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Account {
+    id: String,
+    name: String,
+    color: String,
+    #[serde(default)]
+    email: String,
+    /// "" (belum diketahui) | "login" | "perlu_login" | "memeriksa"
+    #[serde(default)]
+    status: String,
+    /// true bila nama berasal dari deteksi otomatis (boleh diperbarui lagi).
+    /// Rename manual mengubahnya jadi false agar tidak ditimpa.
+    #[serde(default)]
+    auto_name: bool,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    last_active_at: u64,
+    #[serde(default)]
+    last_detected_at: u64,
+    #[serde(default)]
+    open_count: u64,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    plan: String,
+    /// Persen allowance mingguan yang sudah terpakai; -1 = belum diketahui.
+    #[serde(default = "minus_one")]
+    usage_used_percent: f64,
+    #[serde(default)]
+    usage_reset: String,
+    #[serde(default)]
+    usage_extra: String,
+    #[serde(default)]
+    usage_updated_at: u64,
+    #[serde(default)]
+    proxy_ip: String,
+    #[serde(default)]
+    proxy_checked_at: u64,
+    #[serde(default, skip_serializing)]
+    proxy_checking: bool,
+}
+
+fn minus_one() -> f64 {
+    -1.0
+}
+
+impl Account {
+    fn new(id: String, name: String, color: String) -> Self {
+        Account {
+            id,
+            name,
+            color,
+            email: String::new(),
+            status: String::new(),
+            auto_name: false,
+            created_at: now_unix(),
+            last_active_at: 0,
+            last_detected_at: 0,
+            open_count: 0,
+            username: String::new(),
+            plan: String::new(),
+            usage_used_percent: -1.0,
+            usage_reset: String::new(),
+            usage_extra: String::new(),
+            usage_updated_at: 0,
+            proxy_ip: String::new(),
+            proxy_checked_at: 0,
+            proxy_checking: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Store {
+    accounts: Vec<Account>,
+    active: Option<String>,
+    next_id: u64,
+    #[serde(default)]
+    launch_count: u64,
+    #[serde(default)]
+    first_launch_at: u64,
+    #[serde(default)]
+    last_launch_at: u64,
+    /// Proxy SSH SOCKS5 tertanam (bisa diubah manual di sidebar).
+    /// Autentikasi memakai kunci SSH app, bukan password tertanam.
+    #[serde(default = "default_true")]
+    proxy_enabled: bool,
+    #[serde(default = "default_proxy_host")]
+    proxy_host: String,
+    #[serde(default = "default_ssh_port")]
+    proxy_ssh_port: u16,
+    #[serde(default = "default_proxy_user")]
+    proxy_user: String,
+    #[serde(default = "default_local_port")]
+    proxy_local_port: u16,
+    #[serde(default)]
+    sidebar_collapsed: bool,
+    #[serde(default = "default_github_repo")]
+    github_repo: String,
+}
+
+fn default_true() -> bool { true }
+fn default_github_repo() -> String { "gustitriprayoga/muse-multi-rust".into() }
+fn default_proxy_host() -> String { "127.0.0.1".into() }
+fn default_proxy_user() -> String { "root".into() }
+fn default_ssh_port() -> u16 { 22 }
+fn default_local_port() -> u16 { 1081 }
+
+/// Proxy SSH SOCKS5 manual: host/port/user diisi pengguna di sidebar.
+/// Password hanya di memori selama app jalan, tidak disimpan ke disk.
+fn hidden_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn start_proxy(
+    dir: &PathBuf,
+    store: &Store,
+    password: &str,
+) -> (Option<std::process::Child>, String, String) {
+    let host = store.proxy_host.trim();
+    let user = store.proxy_user.trim();
+    if host.is_empty() || user.is_empty() {
+        return (None,
+            "Proxy belum diisi. Isi host, port SSH, user, dan password di Pengaturan Proxy.".into(),
+            String::new());
+    }
+    let local_port = store.proxy_local_port;
+    // Kunci cadangan bila password kosong: buat bila belum ada, public key
+    // ditampilkan agar pengguna mendaftarkannya manual ke server.
+    let key = dir.join("proxy_key");
+    if password.is_empty() && !key.exists() {
+        let _ = hidden_command("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-C", "muse-multi-proxy", "-f"])
+            .arg(&key)
+            .output();
+    }
+    let pubkey = std::fs::read_to_string(dir.join("proxy_key.pub"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let mut cmd = hidden_command("ssh");
+    let askpass = dir.join("askpass.bat");
+    if !password.is_empty() {
+        let _ = std::fs::write(&askpass, "@echo off\r\necho %MUSE_PROXY_PW%\r\n");
+        cmd.env("MUSE_PROXY_PW", password)
+            .env("SSH_ASKPASS", &askpass)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("DISPLAY", "1")
+            .args(["-o", "PreferredAuthentications=password",
+                   "-o", "PubkeyAuthentication=no",
+                   "-o", "NumberOfPasswordPrompts=1"]);
+    } else if key.exists() {
+        cmd.arg("-i").arg(&key).args(["-o", "IdentitiesOnly=yes",
+                                      "-o", "BatchMode=yes"]);
+    }
+    let child = cmd
+        .args([
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=30",
+            "-o", "ConnectTimeout=10",
+            "-D", &format!("127.0.0.1:{local_port}"),
+            "-p", &store.proxy_ssh_port.to_string(),
+            &format!("{user}@{host}"),
+            "-N",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let result = match child {
+        Ok(mut child) => {
+            for _ in 0..24 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if let Ok(Some(_)) = child.try_wait() {
+                    let _ = std::fs::remove_file(&askpass);
+                    return (None,
+                        "Tunnel proxy gagal. Periksa host/port/user/password, atau daftarkan public key app ini ke server.".into(),
+                        pubkey);
+                }
+                if std::net::TcpStream::connect(("127.0.0.1", local_port)).is_ok() {
+                    let _ = std::fs::remove_file(&askpass);
+                    return (Some(child),
+                        format!("Proxy aktif (SOCKS5 127.0.0.1:{local_port} via {host})"),
+                        pubkey);
+                }
+            }
+            (Some(child),
+                "Tunnel proxy dimulai, menunggu koneksi...".into(), pubkey)
+        }
+        Err(e) => (None, format!("SSH tidak bisa dijalankan: {e}"), pubkey),
+    };
+    let _ = std::fs::remove_file(&askpass);
+    result
+}
+
+enum UserEvent {
+    Ipc(String),
+    ReloadUi,
+    BuildLog(String),
+}
+
+fn version_newer(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim_start_matches('v').split('.')
+            .map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect()
+    };
+    parse(latest) > parse(current)
+}
+
+/// Cek rilis GitHub berkala: kalau ada versi lebih baru, unduh exe-nya ke
+/// folder staging; tombol Update menyala sendiri. PC tidak perlu build.
+fn spawn_release_checker(repo: String, proxy: EventLoopProxy<UserEvent>) {
+    if repo.trim().is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        loop {
+            check_github_release(&repo, &proxy);
+            std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+        }
+    });
+}
+
+fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args(["-s", "-H", "Accept: application/vnd.github+json",
+              "-H", "User-Agent: muse-multi-akun", &url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else { return };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
+    let tag = json["tag_name"].as_str().unwrap_or("");
+    if tag.is_empty() || !version_newer(tag, APP_VERSION) {
+        return;
+    }
+    let Some(asset) = json["assets"].as_array().and_then(|a| {
+        a.iter().find(|x| x["name"].as_str()
+            .map(|n| n.ends_with(".exe")).unwrap_or(false))
+    }) else { return };
+    let Some(download) = asset["browser_download_url"].as_str() else { return };
+    let Some(staged_dir) = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+        .and_then(|release| release.parent().map(|p| p.to_path_buf()))
+        .map(|target| target.join("..").join("target-update").join("release"))
+    else { return };
+    let _ = std::fs::create_dir_all(&staged_dir);
+    let staged = staged_dir.join("muse-multi-akun.exe");
+    let _ = proxy.send_event(UserEvent::BuildLog(
+        format!("Rilis GitHub {tag} ditemukan, mengunduh update...")));
+    let mut dl = std::process::Command::new("curl.exe");
+    dl.args(["-sL", "-o"]).arg(&staged).arg(download);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        dl.creation_flags(0x0800_0000);
+    }
+    match dl.status() {
+        Ok(s) if s.success()
+            && std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) > 500_000 =>
+        {
+            let _ = proxy.send_event(UserEvent::BuildLog(
+                format!("Update {tag} terunduh. Klik Update Tersedia untuk memasang.")));
+        }
+        _ => {
+            let _ = std::fs::remove_file(&staged);
+            let _ = proxy.send_event(UserEvent::BuildLog(
+                format!("Unduh update {tag} gagal, dicoba lagi nanti.")));
+        }
+    }
+}
+
+/// Auto-build watcher: awasi src/main.rs + Cargo.toml di folder project.
+/// Begitu berubah, jalankan cargo build ke target-update di background;
+/// tombol Update di app akan menyala sendiri saat hasilnya siap.
+fn spawn_build_watcher(proxy: EventLoopProxy<UserEvent>) {
+    let Some(project) = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+        .and_then(|release| release.parent().map(|p| p.to_path_buf()))
+        .and_then(|target| target.parent().map(|p| p.to_path_buf()))
+    else { return };
+    if !project.join("Cargo.toml").exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let stamp = |p: &PathBuf| -> (u64, u64) {
+            std::fs::metadata(p)
+                .map(|m| (
+                    m.modified().ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()).unwrap_or(0),
+                    m.len(),
+                ))
+                .unwrap_or((0, 0))
+        };
+        let files = [
+            project.join("src").join("main.rs"),
+            project.join("Cargo.toml"),
+        ];
+        let mut last: Vec<(u64, u64)> = files.iter().map(|f| stamp(f)).collect();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let cur: Vec<(u64, u64)> = files.iter().map(|f| stamp(f)).collect();
+            if cur == last {
+                continue;
+            }
+            // Tunggu file stabil (pengiriman selesai) sebelum build.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let stable: Vec<(u64, u64)> = files.iter().map(|f| stamp(f)).collect();
+            last = stable;
+            let _ = proxy.send_event(UserEvent::BuildLog(
+                "Kode berubah, auto-build dimulai...".into()));
+            let mut cmd = std::process::Command::new("cargo");
+            cmd.args(["build", "--release", "--target-dir", "target-update"])
+                .current_dir(&project)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let _ = proxy.send_event(UserEvent::BuildLog(
+                        "Auto-build BERHASIL. Klik Update Tersedia untuk memasang.".into()));
+                }
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    let tail: Vec<&str> = err.lines().rev().take(6).collect();
+                    let tail: Vec<&str> = tail.into_iter().rev().collect();
+                    let _ = proxy.send_event(UserEvent::BuildLog(
+                        format!("Auto-build GAGAL: {}", tail.join(" | "))));
+                }
+                Err(e) => {
+                    let _ = proxy.send_event(UserEvent::BuildLog(
+                        format!("Auto-build tidak bisa jalan: {e}")));
+                }
+            }
+        }
+    });
+}
+
+/// UI eksternal (hot-reload): file di %APPDATA%\MuseMultiAkun\ui\ menang
+/// atas UI tertanam, jadi tampilan bisa diubah live tanpa cargo build.
+fn ui_html(dir: &PathBuf, name: &str, embedded: &str) -> String {
+    let path = dir.join("ui").join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if text.len() > 200 => text,
+        _ => embedded.to_string(),
+    }
+}
+
+fn spawn_ui_watcher(dir: PathBuf, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        let mut last: Vec<(u64, u64)> = Vec::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let mut cur = Vec::new();
+            for name in ["sidebar.html", "dashboard.html"] {
+                let meta = std::fs::metadata(dir.join("ui").join(name));
+                let stamp = meta
+                    .as_ref()
+                    .map(|m| {
+                        (
+                            m.modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0),
+                            m.len(),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                cur.push(stamp);
+            }
+            if !last.is_empty() && cur != last {
+                let _ = proxy.send_event(UserEvent::ReloadUi);
+            }
+            last = cur;
+        }
+    });
+}
+
+fn fmt_time_wib(unix: u64) -> String {
+    let t = unix + 7 * 3600;
+    format!("{:02}:{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60, t % 60)
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        PathBuf::from(appdata).join("MuseMultiAkun")
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("MuseMultiAkun")
+    }
+}
+
+fn load_store(dir: &PathBuf) -> Store {
+    let path = dir.join("accounts.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(mut store) = serde_json::from_str::<Store>(&text) {
+            if !store.accounts.is_empty() {
+                // Perbaiki nama hasil deteksi lama yang ternyata ID sesi.
+                for acc in store.accounts.iter_mut() {
+                    if acc.auto_name
+                        && acc.email.split('@').next().map(|s| s.len()).unwrap_or(0) < 2
+                        && !acc.email.is_empty()
+                    {
+                        let num: String =
+                            acc.id.chars().filter(|c| c.is_ascii_digit()).collect();
+                        acc.name = format!("Akun {num}");
+                        acc.email = String::new();
+                        acc.auto_name = false;
+                    }
+                    if is_session_like_name(&acc.name) {
+                        let num: String =
+                            acc.id.chars().filter(|c| c.is_ascii_digit()).collect();
+                        acc.name = if num.is_empty() {
+                            "Akun".into()
+                        } else {
+                            format!("Akun {num}")
+                        };
+                        acc.auto_name = false;
+                    }
+                }
+                if store.proxy_host.trim().is_empty() {
+                    store.proxy_host = default_proxy_host();
+                    store.proxy_ssh_port = default_ssh_port();
+                    store.proxy_user = default_proxy_user();
+                    store.proxy_enabled = true;
+                }
+                return store;
+            }
+        }
+    }
+    Store {
+        accounts: vec![Account::new("acc1".into(), "Akun 1".into(), COLORS[0].into())],
+        active: Some("acc1".into()),
+        next_id: 2,
+        launch_count: 0,
+        first_launch_at: 0,
+        last_launch_at: 0,
+        proxy_enabled: true,
+        proxy_host: default_proxy_host(),
+        proxy_ssh_port: default_ssh_port(),
+        proxy_user: default_proxy_user(),
+        proxy_local_port: 1081,
+        sidebar_collapsed: false,
+        github_repo: default_github_repo(),
+    }
+}
+
+fn save_store(dir: &PathBuf, store: &Store) {
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(text) = serde_json::to_string_pretty(store) {
+        let _ = std::fs::write(dir.join("accounts.json"), text);
+    }
+}
+
+fn is_session_like_name(name: &str) -> bool {
+    let name = name.trim();
+    // UUID: 8-4-4-4-12 heksadesimal.
+    let parts: Vec<&str> = name.split('-').collect();
+    if parts.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&parts)
+            .all(|(len, part)| part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return true;
+    }
+    // Token panjang tanpa spasi yang mengandung digit = ID, bukan nama orang.
+    !name.contains(char::is_whitespace)
+        && name.len() > 24
+        && name.chars().any(|c| c.is_ascii_digit())
+}
+
+fn is_placeholder_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case("akun baru") {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("Akun ") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+const SIDEBAR_W_COLLAPSED: f64 = 64.0;
+
+fn sidebar_bounds(win_w: f64, win_h: f64, sidebar_w: f64) -> Rect {
+    Rect {
+        position: dpi::LogicalPosition::new(0.0, 0.0).into(),
+        size: dpi::LogicalSize::new(sidebar_w.min(win_w), win_h).into(),
+    }
+}
+
+fn main_bounds(win_w: f64, win_h: f64, sidebar_w: f64) -> Rect {
+    Rect {
+        position: dpi::LogicalPosition::new(sidebar_w, 0.0).into(),
+        size: dpi::LogicalSize::new((win_w - sidebar_w).max(50.0), win_h).into(),
+    }
+}
+
+/// Lokasi exe hasil rebuild berikutnya yang siap dipasang lewat tombol Update.
+fn staged_update() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?.to_path_buf();
+    let candidates = [
+        exe_dir.join("update").join("muse-multi-akun.exe"),
+        exe_dir
+            .join("..")
+            .join("..")
+            .join("target-update")
+            .join("release")
+            .join("muse-multi-akun.exe"),
+    ];
+    for cand in candidates {
+        if cand.exists() && files_differ(&exe, &cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn files_differ(a: &PathBuf, b: &PathBuf) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return true;
+    }
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(ba), Ok(bb)) => ba != bb,
+        _ => false,
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+        match out {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Mode khusus exe hasil rebuild: dipanggil oleh tombol Update di app lama.
+/// Menunggu app lama tertutup, menimpa exe lama dengan dirinya sendiri
+/// (app yang sama, path yang sama), lalu membuka app lagi.
+fn apply_update(target: &str, wait_pid: u32) {
+    for _ in 0..600 {
+        if !process_alive(wait_pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if let Ok(me) = std::env::current_exe() {
+        for _ in 0..30 {
+            if std::fs::copy(&me, target).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    // Buka app hasil update dan minta ia menghapus exe staging ini,
+    // supaya di PC tetap hanya ada 1 app Muse Multi.
+    let staged = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let _ = std::process::Command::new(target)
+        .arg("--cleanup-staged")
+        .arg(staged)
+        .spawn();
+}
+
+fn logical_size(window: &Window) -> (f64, f64) {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    (size.width, size.height)
+}
+
+struct App {
+    window: Window,
+    sidebar: Option<WebView>,
+    dashboard: Option<WebView>,
+    /// true = panel utama menampilkan dashboard statistik (tampilan awal).
+    show_dashboard: bool,
+    proxy: EventLoopProxy<UserEvent>,
+    store: Store,
+    dir: PathBuf,
+    views: HashMap<String, WebView>,
+    contexts: HashMap<String, WebContext>,
+    last_debug: HashMap<String, String>,
+    update_available: bool,
+    update_message: String,
+    exit_requested: bool,
+    proxy_child: Option<std::process::Child>,
+    /// true hanya bila tunnel benar-benar hidup; webview memakai proxy
+    /// hanya saat ini true, selain itu jalur langsung (tidak menggantung).
+    proxy_active: bool,
+    proxy_status: String,
+    proxy_pubkey: String,
+    proxy_password: String,
+    proxy_log: Vec<String>,
+}
+
+impl App {
+    fn sidebar_w(&self) -> f64 {
+        if self.store.sidebar_collapsed { SIDEBAR_W_COLLAPSED } else { SIDEBAR_W }
+    }
+
+    fn log_proxy(&mut self, msg: &str) {
+        let now = now_unix();
+        let line = format!("[{}] {}", fmt_time_wib(now), msg);
+        self.proxy_log.push(line.clone());
+        if self.proxy_log.len() > 200 {
+            self.proxy_log.remove(0);
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true).append(true).open(self.dir.join("proxy.log"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    fn state_json(&self) -> String {
+        serde_json::json!({
+            "accounts": self.store.accounts,
+            "active": self.store.active,
+            "mode": if self.show_dashboard { "dashboard" } else { "account" },
+            "launch_count": self.store.launch_count,
+            "first_launch_at": self.store.first_launch_at,
+            "last_launch_at": self.store.last_launch_at,
+            "version": APP_VERSION,
+            "update_available": self.update_available,
+            "update_message": self.update_message,
+            "proxy_enabled": self.store.proxy_enabled,
+            "proxy_status": self.proxy_status,
+            "proxy_pubkey": self.proxy_pubkey,
+            "proxy_host": self.store.proxy_host,
+            "proxy_ssh_port": self.store.proxy_ssh_port,
+            "proxy_user": self.store.proxy_user,
+            "proxy_local_port": self.store.proxy_local_port,
+            "proxy_active": self.proxy_active,
+            "proxy_log": self.proxy_log,
+            "sidebar_collapsed": self.store.sidebar_collapsed,
+        })
+        .to_string()
+    }
+
+    /// Deteksi update otomatis: cek berkala apakah exe hasil rebuild
+    /// (target-update) sudah siap, tanpa perlu restart app.
+    fn refresh_update(&mut self) {
+        let available = staged_update().is_some();
+        if available != self.update_available {
+            self.update_available = available;
+            if available {
+                self.update_message = "Update baru terdeteksi, klik untuk pasang.".into();
+            }
+            self.push_state();
+        }
+    }
+
+    fn push_state(&self) {
+        let script = format!("window.render({});", self.state_json());
+        if let Some(sidebar) = &self.sidebar {
+            let _ = sidebar.evaluate_script(&script);
+        }
+        if let Some(dashboard) = &self.dashboard {
+            let _ = dashboard.evaluate_script(&script);
+        }
+    }
+
+    fn ipc_handler(&self) -> impl Fn(wry::http::Request<String>) + 'static {
+        let proxy = self.proxy.clone();
+        move |req: wry::http::Request<String>| {
+            let _ = proxy.send_event(UserEvent::Ipc(req.body().clone()));
+        }
+    }
+
+    fn reload_ui(&mut self) {
+        if let Some(sidebar) = &self.sidebar {
+            let _ = sidebar.load_html(&ui_html(
+                &self.dir, "sidebar.html", include_str!("sidebar.html")));
+        }
+        if let Some(dashboard) = &self.dashboard {
+            let _ = dashboard.load_html(&ui_html(
+                &self.dir, "dashboard.html", include_str!("dashboard.html")));
+        }
+        self.log_proxy("UI dimuat ulang (hot-reload).");
+    }
+
+    fn init(&mut self) {
+        if self.sidebar.is_some() {
+            return;
+        }
+        self.window.set_visible(true);
+        spawn_ui_watcher(self.dir.clone(), self.proxy.clone());
+        spawn_build_watcher(self.proxy.clone());
+        spawn_release_checker(self.store.github_repo.clone(), self.proxy.clone());
+        let (w, h) = logical_size(&self.window);
+
+        let sidebar = WebViewBuilder::new()
+            .with_html(ui_html(&self.dir, "sidebar.html", include_str!("sidebar.html")))
+            .with_bounds(sidebar_bounds(w, h, self.sidebar_w()))
+            .with_ipc_handler(self.ipc_handler())
+            .build_as_child(&self.window)
+            .expect("gagal membuat webview sidebar");
+        self.sidebar = Some(sidebar);
+
+        let dashboard = WebViewBuilder::new()
+            .with_html(ui_html(&self.dir, "dashboard.html", include_str!("dashboard.html")))
+            .with_bounds(main_bounds(w, h, self.sidebar_w()))
+            .with_ipc_handler(self.ipc_handler())
+            .build_as_child(&self.window)
+            .expect("gagal membuat webview dashboard");
+        self.dashboard = Some(dashboard);
+
+        // Muat semua akun di belakang layar agar status login dan nama/email
+        // tiap akun langsung terdeteksi untuk dashboard, tanpa harus diklik
+        // satu per satu. Sesi tiap akun tetap terpisah per folder.
+        let ids: Vec<String> = self.store.accounts.iter().map(|a| a.id.clone()).collect();
+        for id in &ids {
+            self.ensure_view(id);
+        }
+
+        self.show_current();
+        self.push_state();
+    }
+
+    fn ensure_view(&mut self, id: &str) {
+        if self.views.contains_key(id) {
+            return;
+        }
+        let account_dir = self.dir.join("accounts").join(id);
+        let _ = std::fs::create_dir_all(&account_dir);
+        let mut context = WebContext::new(Some(account_dir));
+        let (w, h) = logical_size(&self.window);
+        let script = DETECTION_JS.replace("__ACCOUNT_ID__", id);
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context);
+        if self.store.proxy_enabled && self.proxy_active {
+            builder = builder.with_additional_browser_args(&format!(
+                "--proxy-server=socks5://127.0.0.1:{}", self.store.proxy_local_port
+            ));
+        }
+        let view = builder
+            .with_url(HOME_URL)
+            .with_bounds(main_bounds(w, h, self.sidebar_w()))
+            .with_visible(false)
+            .with_initialization_script(&script)
+            .with_ipc_handler(self.ipc_handler())
+            .with_new_window_req_handler(|_url, _features| NewWindowResponse::Allow)
+            .build_as_child(&self.window)
+            .expect("gagal membuat webview akun");
+        self.contexts.insert(id.to_string(), context);
+        self.views.insert(id.to_string(), view);
+    }
+
+    fn show_current(&mut self) {
+        if !self.show_dashboard {
+            if let Some(active) = self.store.active.clone() {
+                self.ensure_view(&active);
+            }
+        }
+        let (w, h) = logical_size(&self.window);
+        for (id, view) in &self.views {
+            let is_visible =
+                !self.show_dashboard && Some(id) == self.store.active.as_ref();
+            if is_visible {
+                let _ = view.set_bounds(main_bounds(w, h, self.sidebar_w()));
+            }
+            let _ = view.set_visible(is_visible);
+        }
+        if let Some(dashboard) = &self.dashboard {
+            let _ = dashboard.set_bounds(main_bounds(w, h, self.sidebar_w()));
+            let _ = dashboard.set_visible(self.show_dashboard);
+        }
+        if let Some(sidebar) = &self.sidebar {
+            let _ = sidebar.set_bounds(sidebar_bounds(w, h, self.sidebar_w()));
+            let _ = sidebar.set_visible(true);
+        }
+    }
+
+    fn switch_to(&mut self, id: &str) {
+        if !self.store.accounts.iter().any(|a| a.id == id) {
+            return;
+        }
+        self.store.active = Some(id.to_string());
+        self.show_dashboard = false;
+        if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+            acc.open_count += 1;
+            acc.last_active_at = now_unix();
+        }
+        save_store(&self.dir, &self.store);
+        self.show_current();
+        self.push_state();
+    }
+
+    fn handle_detected(&mut self, msg: &serde_json::Value) {
+        if let (Some(id), Some(debug)) = (msg["id"].as_str(), msg["debug"].as_str()) {
+            if self.last_debug.get(id).map(|s| s.as_str()) != Some(debug) {
+                self.last_debug.insert(id.to_string(), debug.to_string());
+                let line = format!("{} {} {}\n", now_unix(), id, debug);
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.dir.join("identity-debug.log"))
+                {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
+        }
+        let Some(id) = msg["id"].as_str() else { return };
+        let name = msg["name"].as_str().unwrap_or("").trim().to_string();
+        let email = msg["email"].as_str().unwrap_or("").trim().to_lowercase();
+        let status = msg["status"].as_str().unwrap_or("").trim().to_string();
+        let username = msg["username"].as_str().unwrap_or("").trim().to_string();
+        let plan = msg["plan"].as_str().unwrap_or("").trim().to_string();
+        let usage_used = msg["usage_used"].as_f64().unwrap_or(-1.0);
+        let usage_reset = msg["usage_reset"].as_str().unwrap_or("").trim().to_string();
+        let usage_extra = msg["usage_extra"].as_str().unwrap_or("").trim().to_string();
+
+        let mut changed = false;
+        if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+            if !email.is_empty() && acc.email != email {
+                acc.email = email;
+                changed = true;
+            }
+            if !status.is_empty() && acc.status != status {
+                acc.status = status;
+                changed = true;
+            }
+            // Nama otomatis hanya menimpa nama placeholder ("Akun 1") atau
+            // nama hasil deteksi sebelumnya — rename manual Bos tidak ditimpa.
+            if !name.is_empty()
+                && !is_session_like_name(&name)
+                && acc.name != name
+                && (acc.auto_name || is_placeholder_name(&acc.name))
+            {
+                acc.name = name;
+                acc.auto_name = true;
+                changed = true;
+            }
+            if !username.is_empty()
+                && !is_session_like_name(&username)
+                && acc.username != username
+            {
+                acc.username = username;
+                changed = true;
+            }
+            if !plan.is_empty() && acc.plan != plan {
+                acc.plan = plan;
+                changed = true;
+            }
+            if (0.0..=100.0).contains(&usage_used)
+                && (acc.usage_used_percent - usage_used).abs() > 0.01
+            {
+                acc.usage_used_percent = usage_used;
+                acc.usage_updated_at = now_unix();
+                changed = true;
+            }
+            if !usage_reset.is_empty() && acc.usage_reset != usage_reset {
+                acc.usage_reset = usage_reset;
+                changed = true;
+            }
+            if !usage_extra.is_empty() && acc.usage_extra != usage_extra {
+                acc.usage_extra = usage_extra;
+                changed = true;
+            }
+            if changed {
+                acc.last_detected_at = now_unix();
+            }
+        }
+        if changed {
+            save_store(&self.dir, &self.store);
+            self.push_state();
+        }
+    }
+
+    fn handle_ipc(&mut self, body: &str) {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(body) else {
+            return;
+        };
+        match msg["type"].as_str() {
+            Some("ready") => self.push_state(),
+            Some("detected") => self.handle_detected(&msg),
+            Some("dashboard") => {
+                self.show_dashboard = true;
+                self.show_current();
+                self.push_state();
+            }
+            Some("switch") => {
+                if let Some(id) = msg["id"].as_str() {
+                    let id = id.to_string();
+                    self.switch_to(&id);
+                }
+            }
+            Some("add") => {
+                let id = format!("acc{}", self.store.next_id);
+                // Nama sementara; setelah login, nama akun terbaca otomatis.
+                let name = msg["name"]
+                    .as_str()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Akun {}", self.store.next_id));
+                self.store.next_id += 1;
+                let color = COLORS[self.store.accounts.len() % COLORS.len()].to_string();
+                let mut acc = Account::new(id.clone(), name, color);
+                acc.open_count = 1;
+                acc.last_active_at = now_unix();
+                self.store.accounts.push(acc);
+                self.store.active = Some(id);
+                self.show_dashboard = false;
+                save_store(&self.dir, &self.store);
+                self.show_current();
+                self.push_state();
+            }
+            Some("rename") => {
+                if let (Some(id), Some(name)) = (msg["id"].as_str(), msg["name"].as_str()) {
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        if let Some(acc) =
+                            self.store.accounts.iter_mut().find(|a| a.id == id)
+                        {
+                            acc.name = name.to_string();
+                            acc.auto_name = false;
+                        }
+                        save_store(&self.dir, &self.store);
+                        self.push_state();
+                    }
+                }
+            }
+            Some("delete") => {
+                if let Some(id) = msg["id"].as_str() {
+                    if self.store.accounts.len() > 1 {
+                        let id = id.to_string();
+                        self.views.remove(&id);
+                        self.contexts.remove(&id);
+                        self.store.accounts.retain(|a| a.id != id);
+                        if self.store.active.as_deref() == Some(id.as_str()) {
+                            self.store.active =
+                                self.store.accounts.first().map(|a| a.id.clone());
+                        }
+                        save_store(&self.dir, &self.store);
+                        // Hapus folder sesi akun; WebView2 mungkin masih
+                        // memegang file sesaat, jadi coba beberapa kali.
+                        let account_dir = self.dir.join("accounts").join(&id);
+                        for _ in 0..5 {
+                            if std::fs::remove_dir_all(&account_dir).is_ok()
+                                || !account_dir.exists()
+                            {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
+                        self.show_current();
+                        self.push_state();
+                    }
+                }
+            }
+            Some("update") => {
+                match staged_update() {
+                    Some(staged) => {
+                        // Jalankan exe hasil rebuild dalam mode pasang-update,
+                        // lalu app ini menutup dirinya; exe baru menimpa exe
+                        // lama di path yang sama dan membuka app lagi.
+                        if let Ok(current) = std::env::current_exe() {
+                            let spawned = std::process::Command::new(&staged)
+                                .arg("--apply-update")
+                                .arg(&current)
+                                .arg(std::process::id().to_string())
+                                .spawn();
+                            if spawned.is_ok() {
+                                save_store(&self.dir, &self.store);
+                                self.exit_requested = true;
+                            } else {
+                                self.update_message =
+                                    "Gagal memulai update.".to_string();
+                                self.push_state();
+                            }
+                        }
+                    }
+                    None => {
+                        self.update_available = false;
+                        self.update_message =
+                            format!("Sudah versi terbaru (v{APP_VERSION}).");
+                        self.push_state();
+                    }
+                }
+            }
+            Some("check_proxy") | Some("check_proxy_all") => {
+                let ids: Vec<String> = if msg["type"].as_str() == Some("check_proxy_all") {
+                    self.store.accounts.iter().map(|a| a.id.clone()).collect()
+                } else {
+                    vec![msg["id"].as_str().unwrap_or("").to_string()]
+                };
+                for id in &ids {
+                    if let Some(acc) = self.store.accounts.iter_mut().find(|a| &a.id == id) {
+                        acc.proxy_checking = true;
+                    }
+                    self.ensure_view(id);
+                    if let Some(view) = self.views.get(id) {
+                        let _ = view.evaluate_script(
+                            "window.__checkProxy && window.__checkProxy();");
+                    }
+                }
+                self.log_proxy(&format!("Cek proxy {} akun...", ids.len()));
+                self.push_state();
+            }
+            Some("proxy_result") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let ip = msg["ip"].as_str().unwrap_or("").trim().to_string();
+                let ok = msg["ok"].as_bool().unwrap_or(false);
+                let mut label = id.clone();
+                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+                    acc.proxy_checking = false;
+                    acc.proxy_checked_at = now_unix();
+                    if ok && !ip.is_empty() {
+                        acc.proxy_ip = ip.clone();
+                    }
+                    label = acc.name.clone();
+                }
+                if ok && !ip.is_empty() {
+                    self.log_proxy(&format!("{label}: IP keluar {ip}"));
+                } else {
+                    self.log_proxy(&format!("{label}: cek proxy GAGAL (tidak ada respons IP)"));
+                }
+                save_store(&self.dir, &self.store);
+                self.push_state();
+            }
+            Some("sidebar_toggle") => {
+                self.store.sidebar_collapsed = !self.store.sidebar_collapsed;
+                save_store(&self.dir, &self.store);
+                self.on_resize();
+                self.show_current();
+                self.push_state();
+            }
+            Some("save_proxy") => {
+                self.store.proxy_host =
+                    msg["host"].as_str().unwrap_or("").trim().to_string();
+                self.store.proxy_user =
+                    msg["user"].as_str().unwrap_or("").trim().to_string();
+                self.store.proxy_ssh_port =
+                    msg["ssh_port"].as_u64().unwrap_or(22) as u16;
+                self.store.proxy_local_port =
+                    msg["local_port"].as_u64().unwrap_or(1081) as u16;
+                self.proxy_password =
+                    msg["password"].as_str().unwrap_or("").to_string();
+                self.store.proxy_enabled = true;
+                save_store(&self.dir, &self.store);
+                if let Some(mut child) = self.proxy_child.take() {
+                    let _ = child.kill();
+                }
+                let (child, status, pubkey) =
+                    start_proxy(&self.dir, &self.store, &self.proxy_password.clone());
+                self.proxy_active = child.is_some();
+                self.proxy_child = child;
+                self.proxy_status = status.clone();
+                self.proxy_pubkey = pubkey;
+                self.log_proxy(&format!(
+                    "Simpan pengaturan proxy {}@{}:{} (lokal {})",
+                    self.store.proxy_user, self.store.proxy_host,
+                    self.store.proxy_ssh_port, self.store.proxy_local_port));
+                self.log_proxy(&status);
+                if self.proxy_active {
+                    // Muat ulang semua akun agar langsung lewat proxy,
+                    // tanpa restart app (password hanya di memori).
+                    self.views.clear();
+                    self.contexts.clear();
+                    let ids: Vec<String> =
+                        self.store.accounts.iter().map(|a| a.id.clone()).collect();
+                    for id in &ids {
+                        self.ensure_view(id);
+                    }
+                    self.show_current();
+                    self.update_message =
+                        "Proxy aktif, semua akun dimuat ulang lewat proxy.".into();
+                } else {
+                    self.update_message =
+                        "Pengaturan disimpan, tapi tunnel belum aktif. Periksa isiannya.".into();
+                }
+                self.push_state();
+            }
+            Some("toggle_proxy") => {
+                self.store.proxy_enabled = !self.store.proxy_enabled;
+                save_store(&self.dir, &self.store);
+                if self.store.proxy_enabled {
+                    if self.proxy_child.is_none() {
+                        let (child, status, pubkey) = start_proxy(&self.dir, &self.store, &self.proxy_password.clone());
+                        self.proxy_active = child.is_some();
+                        self.proxy_child = child;
+                        self.proxy_status = status.clone();
+                        self.proxy_pubkey = pubkey;
+                        self.log_proxy(&status);
+                    }
+                    self.update_message =
+                        "Proxy dinyalakan. Tutup & buka lagi app agar semua akun lewat proxy.".into();
+                } else {
+                    if let Some(mut child) = self.proxy_child.take() {
+                        let _ = child.kill();
+                    }
+                    self.proxy_active = false;
+                    self.proxy_status = "Proxy mati (IP langsung).".into();
+                    self.log_proxy("Proxy dimatikan manual.");
+                    self.update_message =
+                        "Proxy dimatikan. Tutup & buka lagi app agar berlaku.".into();
+                }
+                self.push_state();
+            }
+            Some("refresh") => {
+                // Minta semua webview akun memindai ulang identitasnya.
+                for view in self.views.values() {
+                    let _ = view.evaluate_script(
+                        "window.__museMultiScan && window.__museMultiScan();",
+                    );
+                }
+                self.push_state();
+            }
+            Some("reload") => {
+                self.show_dashboard = false;
+                if let Some(active) = &self.store.active {
+                    if let Some(view) = self.views.get(active) {
+                        let _ = view.reload();
+                    }
+                }
+                self.show_current();
+                self.push_state();
+            }
+            Some("home") => {
+                self.show_dashboard = false;
+                if let Some(active) = &self.store.active {
+                    if let Some(view) = self.views.get(active) {
+                        let _ = view.load_url(HOME_URL);
+                    }
+                }
+                self.show_current();
+                self.push_state();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_resize(&mut self) {
+        let (w, h) = logical_size(&self.window);
+        if let Some(sidebar) = &self.sidebar {
+            let _ = sidebar.set_bounds(sidebar_bounds(w, h, self.sidebar_w()));
+        }
+        if let Some(dashboard) = &self.dashboard {
+            let _ = dashboard.set_bounds(main_bounds(w, h, self.sidebar_w()));
+        }
+        if let Some(active) = &self.store.active {
+            if let Some(view) = self.views.get(active) {
+                let _ = view.set_bounds(main_bounds(w, h, self.sidebar_w()));
+            }
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 4 && args[1] == "--apply-update" {
+        apply_update(&args[2], args[3].parse().unwrap_or(0));
+        return;
+    }
+    if args.len() >= 3 && args[1] == "--cleanup-staged" {
+        let staged = args[2].clone();
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                if std::fs::remove_file(&staged).is_ok()
+                    || !std::path::Path::new(&staged).exists()
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+    }
+    // Catat panic ke file log (exe GUI tidak punya console untuk stderr).
+    std::panic::set_hook(Box::new(|info| {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let msg = format!("panic: {info}\n");
+        let _ = std::fs::write(dir.join("panic.log"), msg);
+    }));
+
+    let dir = data_dir();
+    let _ = std::fs::create_dir_all(dir.join("accounts"));
+    let mut store = load_store(&dir);
+    // Statistik pembukaan aplikasi untuk dashboard.
+    let now = now_unix();
+    if store.first_launch_at == 0 {
+        store.first_launch_at = now;
+    }
+    store.last_launch_at = now;
+    store.launch_count += 1;
+    save_store(&dir, &store);
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("Muse Multi Akun")
+        .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+        .build(&event_loop)
+        .expect("gagal membuat window");
+
+    let (proxy_child, proxy_status, proxy_pubkey) = if store.proxy_enabled {
+        start_proxy(&dir, &store, "")
+    } else {
+        (None, "Proxy mati (IP langsung).".to_string(), String::new())
+    };
+
+    let mut app = App {
+        window,
+        sidebar: None,
+        dashboard: None,
+        // Pertama kali app dibuka: tampilkan dashboard statistik dulu.
+        show_dashboard: true,
+        proxy,
+        store,
+        dir,
+        views: HashMap::new(),
+        contexts: HashMap::new(),
+        last_debug: HashMap::new(),
+        update_available: staged_update().is_some(),
+        update_message: String::new(),
+        exit_requested: false,
+        proxy_active: proxy_child.is_some(),
+        proxy_child,
+        proxy_status,
+        proxy_pubkey,
+        proxy_password: String::new(),
+        proxy_log: Vec::new(),
+    };
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::WaitUntil(
+            std::time::Instant::now() + std::time::Duration::from_secs(15),
+        );
+        match event {
+            Event::NewEvents(StartCause::Init) => app.init(),
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                app.refresh_update();
+            }
+            Event::UserEvent(UserEvent::ReloadUi) => {
+                app.reload_ui();
+            }
+            Event::UserEvent(UserEvent::BuildLog(line)) => {
+                app.log_proxy(&line);
+                app.refresh_update();
+                app.push_state();
+            }
+            Event::UserEvent(UserEvent::Ipc(body)) => {
+                app.handle_ipc(&body);
+                if app.exit_requested {
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent { event, .. } => match event {
+                WindowEvent::CloseRequested => {
+                    if let Some(mut child) = app.proxy_child.take() {
+                        let _ = child.kill();
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    app.on_resize()
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    });
+}
