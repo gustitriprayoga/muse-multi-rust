@@ -1167,6 +1167,7 @@ const DETECTION_JS: &str = r##"
         lastSent = sig;
         window.ipc.postMessage(sig);
       }
+      try { aaPushPendingApprovals(); } catch (e) {}
     };
     if (fetchDue) {
       lastFetch = now;
@@ -1374,6 +1375,20 @@ const DETECTION_JS: &str = r##"
         id: ACCOUNT_ID, requestId: String(requestId || ""), items: items }));
     } catch (e) {}
   };
+  // Dorong perubahan daftar approval dari halaman akun (scan berkala),
+  // supaya dashboard tetap terisi walau webview belum siap saat diminta.
+  var approvalPushSig = null;
+  function aaPushPendingApprovals() {
+    try {
+      if (!/(^|\.)muse\.ai$/.test(location.hostname)) return;
+      var items = collectApprovalItems();
+      var sig = JSON.stringify(items);
+      if (sig === approvalPushSig) return;
+      approvalPushSig = sig;
+      window.ipc.postMessage(JSON.stringify({ type: "pending_approvals_result",
+        id: ACCOUNT_ID, requestId: "", items: items }));
+    } catch (e) {}
+  }
   function aaCardButtons(card) {
     var out = [];
     if (!card) return out;
@@ -1782,6 +1797,61 @@ fn apply_approval_action_result(
         acc.approval_status = "blocked".into();
     }
     true
+}
+
+/// Ambil id akun dari pesan IPC `switch` (kontrak dashboard: `id`).
+fn parse_switch_id(msg: &serde_json::Value) -> Option<String> {
+    let id = msg["id"]
+        .as_str()
+        .or_else(|| msg["accountId"].as_str())
+        .unwrap_or("")
+        .trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
+/// Bentuk daftar approval yang dikirim ke dashboard.
+/// Kontrak tetap: `{accountId, count, items}` untuk setiap akun terdaftar.
+fn approvals_payload(
+    accounts: &[Account],
+    pending: &HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<serde_json::Value> {
+    let mut approvals = Vec::new();
+    for acc in accounts {
+        let items = pending.get(&acc.id).cloned().unwrap_or_default();
+        approvals.push(serde_json::json!({
+            "accountId": acc.id,
+            "count": items.len(),
+            "items": items,
+        }));
+    }
+    approvals
+}
+
+/// Normalisasi item pending dari halaman akun (maks 20 item, judul 100, ringkasan 240).
+fn parse_pending_items(msg: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut items = Vec::new();
+    if let Some(arr) = msg["items"].as_array() {
+        for it in arr.iter().take(20) {
+            let title = it["title"]
+                .as_str()
+                .unwrap_or("Approval")
+                .chars()
+                .take(100)
+                .collect::<String>();
+            let summary = it["summary"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(240)
+                .collect::<String>();
+            items.push(serde_json::json!({ "title": title, "summary": summary }));
+        }
+    }
+    items
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -3239,16 +3309,26 @@ impl App {
         self.log_proxy(&format!("[settings] {label} gagal ({stage}): {message}"));
     }
 
-    fn push_approvals(&self) {
-        let mut approvals = Vec::new();
-        for acc in &self.store.accounts {
-            let items = self.pending_approvals.get(&acc.id).cloned().unwrap_or_default();
-            approvals.push(serde_json::json!({
-                "accountId": acc.id,
-                "count": items.len(),
-                "items": items,
-            }));
+    fn query_pending_approvals(&self) {
+        let script = format!(
+            "window.__musePendingApprovals && window.__musePendingApprovals({});",
+            serde_json::to_string(&self.pending_approvals_request).unwrap_or_else(|_| "\"\"".into())
+        );
+        for view in self.views.values() {
+            let _ = view.evaluate_script(&script);
         }
+    }
+
+    fn refresh_pending_approvals(&mut self, request_id: Option<String>) {
+        if let Some(req) = request_id {
+            self.pending_approvals_request = req;
+        }
+        self.query_pending_approvals();
+        self.push_approvals();
+    }
+
+    fn push_approvals(&self) {
+        let approvals = approvals_payload(&self.store.accounts, &self.pending_approvals);
         let req = serde_json::to_string(&self.pending_approvals_request).unwrap_or_else(|_| "\"\"".into());
         let list = serde_json::to_string(&approvals).unwrap_or_else(|_| "[]".into());
         let script = format!(
@@ -3536,10 +3616,11 @@ impl App {
                 self.show_dashboard = true;
                 self.show_current();
                 self.push_state();
+                // Segarkan daftar pending tiap dashboard dibuka lagi.
+                self.refresh_pending_approvals(None);
             }
             Some("switch") => {
-                if let Some(id) = msg["id"].as_str() {
-                    let id = id.to_string();
+                if let Some(id) = parse_switch_id(&msg) {
                     self.switch_to(&id);
                 }
             }
@@ -3584,6 +3665,7 @@ impl App {
                         let id = id.to_string();
                         self.views.remove(&id);
                         self.contexts.remove(&id);
+                        self.pending_approvals.remove(&id);
                         self.store.accounts.retain(|a| a.id != id);
                         if self.store.active.as_deref() == Some(id.as_str()) {
                             self.store.active =
@@ -3603,6 +3685,7 @@ impl App {
                         }
                         self.show_current();
                         self.push_state();
+                        self.push_approvals();
                     }
                 }
             }
@@ -4014,29 +4097,22 @@ impl App {
             }
             Some("get_pending_approvals") => {
                 let req = msg["requestId"].as_str().unwrap_or("").to_string();
-                self.pending_approvals_request = req.clone();
-                self.pending_approvals.clear();
-                let script = format!(
-                    "window.__musePendingApprovals && window.__musePendingApprovals({});",
-                    serde_json::to_string(&req).unwrap_or_else(|_| "\"\"".into())
-                );
-                for view in self.views.values() {
-                    let _ = view.evaluate_script(&script);
-                }
-                self.push_approvals();
+                // Jangan kosongkan cache: hasil lama tetap tampil sampai
+                // jawaban segar datang dari tiap webview akun.
+                self.refresh_pending_approvals(Some(req));
             }
             Some("pending_approvals_result") => {
-                let id = msg["id"].as_str().unwrap_or("").to_string();
-                let mut items = Vec::new();
-                if let Some(arr) = msg["items"].as_array() {
-                    for it in arr.iter().take(20) {
-                        let title = it["title"].as_str().unwrap_or("Approval").chars().take(100).collect::<String>();
-                        let summary = it["summary"].as_str().unwrap_or("").chars().take(240).collect::<String>();
-                        items.push(serde_json::json!({ "title": title, "summary": summary }));
-                    }
+                let Some(raw_id) = msg["id"].as_str() else { return };
+                let id = raw_id.to_string();
+                if !self.store.accounts.iter().any(|a| a.id == id) {
+                    return;
                 }
+                let items = parse_pending_items(&msg);
                 let count = items.len() as u64;
-                self.pending_approvals.insert(id.clone(), items);
+                let changed_pending = self.pending_approvals.get(&id) != Some(&items);
+                if changed_pending {
+                    self.pending_approvals.insert(id.clone(), items);
+                }
                 let mut changed = false;
                 if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
                     if acc.approval_pending_count != count {
@@ -4048,7 +4124,9 @@ impl App {
                     save_store(&self.dir, &self.store);
                     self.push_state();
                 }
-                self.push_approvals();
+                if changed || changed_pending {
+                    self.push_approvals();
+                }
             }
             Some("broadcast_send") => self.handle_broadcast_send(&msg),
             Some("broadcast_progress") => self.handle_broadcast_progress(&msg),
@@ -4291,6 +4369,8 @@ fn main() {
                     if app.scan_tick % 2 == 0 {
                         app.request_scans();
                     }
+                    // Minta snapshot pending berkala; push hanya bila berubah.
+                    app.query_pending_approvals();
                 }
             }
             Event::UserEvent(UserEvent::ReloadUi) => {
@@ -4777,6 +4857,63 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         assert_eq!(acc.approval_last_action, "Gagal: Tombol tolak tidak ditemukan");
     }
 
+    #[test]
+    fn approvals_payload_keeps_contract_and_known_accounts_only() {
+        let a1 = Account::new("acc1".into(), "Akun 1".into(), "#4f7cff".into());
+        let a2 = Account::new("acc2".into(), "Akun 2".into(), "#22aa88".into());
+        let accounts = vec![a1, a2];
+        let mut pending: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+        pending.insert(
+            "acc1".into(),
+            vec![
+                serde_json::json!({"title":"Instagram post","summary":"Needs approval"}),
+                serde_json::json!({"title":"Gmail draft","summary":"Needs approval"}),
+            ],
+        );
+        pending.insert("ghost".into(), vec![serde_json::json!({"title":"X","summary":"Y"})]);
+        let payload = approvals_payload(&accounts, &pending);
+        assert_eq!(payload.len(), 2);
+        assert_eq!(payload[0]["accountId"], "acc1");
+        assert_eq!(payload[0]["count"], 2);
+        assert_eq!(payload[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(payload[0]["items"][0]["title"], "Instagram post");
+        assert_eq!(payload[1]["accountId"], "acc2");
+        assert_eq!(payload[1]["count"], 0);
+        assert_eq!(payload[1]["items"].as_array().unwrap().len(), 0);
+        // Field kontrak tidak berubah.
+        for p in &payload {
+            let obj = p.as_object().unwrap();
+            let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
+            keys.sort();
+            assert_eq!(keys, vec!["accountId", "count", "items"]);
+        }
+    }
+
+    #[test]
+    fn pending_items_parser_caps_and_switch_id_contract() {
+        let raw: Vec<serde_json::Value> = (0..25)
+            .map(|_| serde_json::json!({
+                "title": format!("T{}", "x".repeat(120)),
+                "summary": format!("S{}", "y".repeat(300))
+            }))
+            .collect();
+        let items = parse_pending_items(&serde_json::json!({ "items": raw }));
+        assert_eq!(items.len(), 20);
+        assert_eq!(items[0]["title"].as_str().unwrap().chars().count(), 100);
+        assert_eq!(items[0]["summary"].as_str().unwrap().chars().count(), 240);
+
+        assert_eq!(
+            parse_switch_id(&serde_json::json!({"type":"switch","id":"acc2"})),
+            Some("acc2".into())
+        );
+        assert_eq!(
+            parse_switch_id(&serde_json::json!({"type":"switch","accountId":"acc3"})),
+            Some("acc3".into())
+        );
+        assert_eq!(parse_switch_id(&serde_json::json!({"type":"switch","id":"  "})), None);
+        assert_eq!(parse_switch_id(&serde_json::json!({"type":"switch"})), None);
+    }
+
     const APPROVAL_HARNESS: &str = r#"
 const ipc = [];
 global.window = global;
@@ -4951,6 +5088,25 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         let r2 = results.iter().find(|m| m["requestId"] == "m2").unwrap();
         assert_eq!(r2["status"], "blocked", "{raw}");
         assert!(r2["detail"].as_str().unwrap().contains("tidak lagi terpasang"), "{raw}");
+    }
+
+    #[test]
+    fn pending_approvals_js_pushes_on_change_and_answers_requests() {
+        let block = extract_between(DETECTION_JS, "// __AA_SCOPE_START__", "// __APPROVAL_CENTER_END__");
+        let script = format!(
+            "{APPROVAL_HARNESS}\n{block}\n(() => {{\n window.__musePendingApprovals('rq1');\n aaPushPendingApprovals();\n aaPushPendingApprovals();\n card1._text = 'Instagram post\\nAllowed';\n aaPushPendingApprovals();\n aaPushPendingApprovals();\n const res = ipc.filter(m => m.type === 'pending_approvals_result');\n console.log(JSON.stringify(res));\n}})();"
+        );
+        let raw = run_node(&script);
+        let res: Vec<serde_json::Value> = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        // 1 jawaban permintaan eksplisit + 2 push perubahan (awal 2 item, lalu 1 item).
+        assert_eq!(res.len(), 3, "{raw}");
+        assert_eq!(res[0]["requestId"], "rq1", "{raw}");
+        assert_eq!(res[0]["id"], "acc1", "{raw}");
+        assert_eq!(res[0]["items"].as_array().unwrap().len(), 2, "{raw}");
+        assert_eq!(res[1]["requestId"], "", "{raw}");
+        assert_eq!(res[1]["items"].as_array().unwrap().len(), 2, "{raw}");
+        assert_eq!(res[2]["items"].as_array().unwrap().len(), 1, "{raw}");
+        assert_eq!(res[2]["items"][0]["title"], "Threads post", "{raw}");
     }
 
     #[test]
