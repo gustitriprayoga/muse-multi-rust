@@ -1,0 +1,22 @@
+# Gradle & Kotlin build caches
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+
+# Local SDK & IDE config
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing keys & credentials (NEVER commit!)
+keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# Compiled binaries (distributed via GitHub Releases)
+*.apk
+*.aab
