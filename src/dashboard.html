@@ -4,219 +4,304 @@
 <meta charset="utf-8">
 <style>
   :root{
-    --bg:#0A0F1C;--bg2:#0D1526;--panel:#141D31;--panel2:#1B2742;--panel3:#22304F;
-    --border:#2A3754;--border-soft:rgba(148,163,184,.14);
-    --text:#F1F5FB;--muted:#9AA7C0;--faint:#6C7A96;
-    --blue:#38BDF8;--indigo:#6366F1;--green:#34D399;--orange:#FBBF24;--red:#FB7185;
-    --radius:16px;--shadow:0 12px 34px rgba(2,6,18,.45);
+    --bg:#F3F4F7;--bg2:#FAFBFC;--panel:#FFFFFF;--panel2:#F1F3F7;--panel3:#E8ECF2;
+    --border:#E2E6EE;--border-soft:rgba(15,23,42,.08);
+    --text:#0F172A;--muted:#4B5A73;--faint:#5B687D;
+    --blue:#2F80F7;--indigo:#6366F1;--green:#10B981;--orange:#F59E0B;--red:#EF4444;
+    --blue-ink:#1D4ED8;--indigo-ink:#4338CA;--green-ink:#047857;--amber-ink:#B45309;--red-ink:#B91C1C;
+    --radius:18px;--radius-sm:12px;
+    --shadow:0 1px 2px rgba(15,23,42,.04),0 10px 28px rgba(15,23,42,.06);
+    --shadow-hover:0 2px 4px rgba(15,23,42,.05),0 18px 40px rgba(15,23,42,.10);
+    --text-text-primary:#0F172A;--text-text-secondary:#4B5A73;
+    --bg-bg-primary:#FFFFFF;--bg-fill-secondary:#F1F3F7;--border-separator:#E2E6EE;
   }
   *{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",system-ui,-apple-system,sans-serif}
-  html{color-scheme:dark}
+  html{color-scheme:light}
   body{
-    background:
-      radial-gradient(1100px 520px at -8% -12%,rgba(56,189,248,.16),transparent 60%),
-      radial-gradient(900px 480px at 108% -8%,rgba(99,102,241,.16),transparent 58%),
-      linear-gradient(180deg,var(--bg2),var(--bg) 42%);
-    background-attachment:fixed;
-    color:var(--text);min-height:100vh;padding:30px 28px 40px;overflow-y:auto;
+    background:linear-gradient(180deg,var(--bg2),var(--bg) 42%);
+    background-attachment:fixed;color:var(--text);min-height:100vh;padding:28px 28px 40px;overflow-y:auto;
     -webkit-font-smoothing:antialiased;
   }
-  ::selection{background:rgba(56,189,248,.32)}
+  ::selection{background:rgba(47,128,247,.18)}
   ::-webkit-scrollbar{width:10px;height:10px}
-  ::-webkit-scrollbar-thumb{background:#2C3A59;border-radius:999px;border:2px solid transparent;background-clip:padding-box}
-  ::-webkit-scrollbar-thumb:hover{background:#3B4E75;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb{background:#C9D1DE;border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:#AEB9CA;background-clip:padding-box}
   ::-webkit-scrollbar-track{background:transparent}
-  .wrap{max-width:1040px;margin:0 auto;animation:fadeUp .35s ease both}
-  @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .wrap{max-width:1120px;margin:0 auto;animation:fadeUp .3s ease both}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+  /* Muse token utilities */
+  .text-text-primary{color:var(--text-text-primary)}
+  .text-text-secondary{color:var(--text-text-secondary)}
+  .text-subheadline{font-size:13px;line-height:1.55}
+  .text-footnote-medium{font-size:11.5px;font-weight:600}
+  .bg-fill-secondary{background:var(--bg-fill-secondary)}
+  .bg-bg-primary{background:var(--bg-bg-primary)}
+  .rounded-12{border-radius:12px}
+  .rounded-18{border-radius:18px}
+  .border-separator{border:1px solid var(--border-separator)}
 
   header{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
   .brand{display:flex;align-items:flex-start;gap:14px;min-width:0}
-  .brand-mark{
-    width:46px;height:46px;flex:none;border-radius:14px;overflow:hidden;
-    box-shadow:0 8px 22px rgba(56,189,248,.32);
-  }
+  .brand-mark{width:46px;height:46px;flex:none;border-radius:14px;overflow:hidden;box-shadow:0 6px 18px rgba(47,128,247,.25)}
   .brand-mark svg{display:block;width:100%;height:100%}
-  .eyebrow{font-size:10.5px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:var(--blue);opacity:.9}
-  h1{font-size:26px;font-weight:800;letter-spacing:.01em;line-height:1.2;margin-top:2px}
-  .sub{color:var(--muted);font-size:12.5px;margin-top:6px;line-height:1.7;max-width:620px}
+  .eyebrow{font-size:10.5px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:var(--blue-ink)}
+  h1{font-size:26px;font-weight:800;letter-spacing:.01em;line-height:1.2;margin-top:2px;color:var(--text)}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:6px;line-height:1.7;max-width:640px}
   .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .actions button{
-    padding:10px 15px;border-radius:11px;border:1px solid var(--border);background:var(--panel);color:var(--text);
+    padding:10px 15px;border-radius:12px;border:1px solid var(--border);background:var(--panel);color:var(--text);
     font-size:12.5px;font-weight:700;cursor:pointer;transition:transform .12s ease,background .15s ease,border-color .15s ease,box-shadow .15s ease;
-    display:inline-flex;align-items:center;gap:6px;
+    display:inline-flex;align-items:center;gap:6px;box-shadow:0 1px 2px rgba(15,23,42,.04);
   }
-  .actions button:hover{background:var(--panel2);border-color:#3A4B70;transform:translateY(-1px)}
+  .actions button:hover{background:var(--panel2);border-color:#CBD5E1;transform:translateY(-1px)}
   .actions button:active{transform:translateY(0)}
   .actions button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
-  .actions button.primary{
-    background:linear-gradient(135deg,#38BDF8,#2563EB);border-color:transparent;color:#fff;
-    box-shadow:0 8px 20px rgba(37,99,235,.38);
-  }
-  .actions button.primary:hover{filter:brightness(1.08);background:linear-gradient(135deg,#38BDF8,#2563EB)}
+  .actions button.primary{background:#1D4ED8;border-color:#1D4ED8;color:#fff;box-shadow:0 8px 20px rgba(29,78,216,.25)}
+  .actions button.primary:hover{background:#1E40AF;border-color:#1E40AF}
+  .actions button:disabled{opacity:.55;cursor:default;transform:none}
 
-  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:24px 0 16px}
-  .card{
-    position:relative;background:linear-gradient(160deg,rgba(34,48,79,.72),rgba(20,29,49,.92));
-    border:1px solid var(--border-soft);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);
-    overflow:hidden;transition:border-color .15s ease,transform .15s ease;
-  }
-  .card::before{content:"";position:absolute;left:0;top:0;right:0;height:3px;background:linear-gradient(90deg,var(--blue),transparent 75%);opacity:.75}
-  .card:hover{border-color:rgba(56,189,248,.34);transform:translateY(-2px)}
-  .card.green::before{background:linear-gradient(90deg,var(--green),transparent 75%)}
-  .card.orange::before{background:linear-gradient(90deg,var(--orange),transparent 75%)}
-  .card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-  .card .label{font-size:10.5px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
-  .card .ico{
-    width:28px;height:28px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:14px;
-    background:rgba(56,189,248,.14);color:var(--blue);flex:none;
-  }
-  .card.green .ico{background:rgba(52,211,153,.14);color:var(--green)}
-  .card.orange .ico{background:rgba(251,191,36,.14);color:var(--orange)}
-  .card .value{font-size:36px;font-weight:800;margin-top:8px;line-height:1.05;letter-spacing:-.01em}
-  .card .note{font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.55}
-  .card.green .value{color:var(--green)}.card.orange .value{color:var(--orange)}.card.blue .value{color:var(--blue)}
+  /* Bento grid */
+  .bento{display:grid;grid-template-columns:repeat(12,1fr);gap:16px;margin-top:18px}
+  .bento-card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px;min-width:0}
+  .b3{grid-column:span 3}.b5{grid-column:span 5}.b7{grid-column:span 7}.b12{grid-column:span 12}
 
-  #proxyCard{margin:0 0 26px;padding:20px}
-  #proxyCard::before{background:linear-gradient(90deg,var(--blue),var(--indigo) 60%,transparent)}
+  .toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px}
+  .toolbar-hint{font-size:11.5px;color:var(--muted);line-height:1.5}
+
+  .stat-card{position:relative;overflow:hidden}
+  .stat-card .card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .stat-card .label{font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .stat-card .ico{width:30px;height:30px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:14px;background:#EBF3FF;color:var(--blue-ink);flex:none}
+  .stat-card.green .ico{background:#E7F8F1;color:var(--green-ink)}
+  .stat-card.orange .ico{background:#FEF3E2;color:var(--amber-ink)}
+  .stat-card .value{font-size:34px;font-weight:800;margin-top:8px;line-height:1.05;letter-spacing:-.01em;color:var(--text)}
+  .stat-card.blue .value{color:var(--blue-ink)}
+  .stat-card.green .value{color:var(--green-ink)}
+  .stat-card.orange .value{color:var(--amber-ink)}
+  .stat-card .note{font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.55}
+
+  .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .eyebrow-sm{font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--blue-ink)}
+  h3{font-size:16px;font-weight:800;color:var(--text);margin-top:2px;line-height:1.3}
+  .tag-muted{font-size:10.5px;font-weight:700;color:var(--muted);background:var(--bg-fill-secondary);border:1px solid var(--border-separator);border-radius:999px;padding:3px 9px;white-space:nowrap}
+
+  .summary-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .metric{border-radius:12px;padding:14px 14px 13px;background:var(--bg-fill-secondary);border:1px solid var(--border-separator);min-width:0}
+  .metric-label{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+  .metric-value{font-size:24px;font-weight:800;margin-top:6px;line-height:1.15;color:var(--text);word-break:break-word}
+  .metric-indigo .metric-value{color:var(--indigo-ink)}
+  .metric-amber .metric-value{color:var(--amber-ink)}
+  .metric-blue .metric-value{color:var(--blue-ink)}
+  .metric-value.is-empty{font-size:14px;font-weight:700;color:var(--muted);padding:5px 0}
+  .metric-sub{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.45}
+
+  .mini-btn{
+    display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:10px;border:1px solid var(--border);
+    background:var(--panel);color:var(--text);font-size:11px;font-weight:700;cursor:pointer;transition:background .12s ease,border-color .12s ease;
+    white-space:nowrap;
+  }
+  .mini-btn:hover{background:var(--panel2);border-color:#CBD5E1}
+  .mini-btn:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+  .mini-btn:disabled{opacity:.6;cursor:default}
+  .btn-primary{
+    padding:10px 16px;border-radius:12px;border:1px solid #1D4ED8;background:#1D4ED8;color:#fff;font-size:12.5px;font-weight:800;
+    cursor:pointer;transition:background .12s ease,transform .12s ease;box-shadow:0 8px 18px rgba(29,78,216,.22);
+  }
+  .btn-primary:hover{background:#1E40AF;transform:translateY(-1px)}
+  .btn-primary:disabled{opacity:.55;cursor:default;transform:none}
+  .btn-ghost-danger{
+    padding:6px 11px;border-radius:10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#B91C1C;font-size:11px;font-weight:800;cursor:pointer;
+  }
+  .btn-ghost-danger:hover{background:#FEE2E2}
+  .btn-ghost-ok{
+    padding:6px 11px;border-radius:10px;border:1px solid #6EE7B7;background:#ECFDF5;color:#047857;font-size:11px;font-weight:800;cursor:pointer;
+  }
+  .btn-ghost-ok:hover{background:#D1FAE5}
+
+  .empty-state{font-size:12px;color:var(--muted);line-height:1.6;padding:12px;border-radius:12px;background:var(--bg-fill-secondary);border:1px dashed #D6DCE8}
+
+  /* approval center */
+  .ap-group{border:1px solid var(--border-separator);border-radius:12px;padding:11px 12px;background:var(--bg-bg-primary);margin-bottom:8px}
+  .ap-group:last-child{margin-bottom:0}
+  .ap-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800;color:var(--text)}
+  .ap-count{font-size:10px;font-weight:800;color:var(--amber-ink);background:#FEF3C7;border:1px solid #FDE68A;border-radius:999px;padding:2px 8px;white-space:nowrap}
+  .ap-item{display:flex;align-items:center;gap:10px;margin-top:9px;padding-top:9px;border-top:1px solid var(--border-separator)}
+  .ap-item-text{flex:1;min-width:0}
+  .ap-item-title{font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ap-item-sum{font-size:11px;color:var(--muted);line-height:1.45;margin-top:1px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .ap-actions{display:flex;gap:6px;flex:none}
+
+  /* broadcast */
+  .broadcast-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px}
+  .broadcast-compose textarea{
+    width:100%;min-height:92px;resize:vertical;padding:12px 14px;border:1px solid var(--border);border-radius:12px;
+    background:var(--panel);color:var(--text);font-size:13px;line-height:1.55;outline:none;
+  }
+  .broadcast-compose textarea::placeholder{color:var(--faint)}
+  .broadcast-compose textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,128,247,.15)}
+  .broadcast-accounts{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px}
+  .chk{
+    display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:10px;border:1px solid var(--border);
+    background:var(--panel);font-size:11.5px;font-weight:600;color:var(--text);cursor:pointer;user-select:none;
+  }
+  .chk:hover{background:var(--panel2)}
+  .chk input{accent-color:#1D4ED8;width:14px;height:14px;cursor:pointer}
+  .chk .chk-dot{width:8px;height:8px;border-radius:50%;flex:none}
+  .chk-all{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;user-select:none}
+  .chk-all input{accent-color:#1D4ED8;width:14px;height:14px}
+  .broadcast-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
+  .hint-small{font-size:11px;color:var(--muted);margin-top:8px;min-height:14px}
+  .broadcast-side{border-left:1px solid var(--border-separator);padding-left:18px;min-width:0}
+  .side-title{font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+  .progress-list,.reply-list{display:flex;flex-direction:column;gap:6px;max-height:150px;overflow-y:auto}
+  .prog-row{display:flex;align-items:center;gap:8px;font-size:11.5px;padding:7px 9px;border-radius:10px;background:var(--bg-fill-secondary);border:1px solid var(--border-separator)}
+  .prog-name{font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+  .prog-detail{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px}
+  .st-chip{font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+  .st-chip.sent{background:#D1FAE5;color:#047857;border-color:#6EE7B7}
+  .st-chip.skipped{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
+  .st-chip.failed{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
+  .st-chip.queued{background:#E0F2FE;color:#0369A1;border-color:#7DD3FC}
+
+  /* proxy card */
+  #proxyCard{background:var(--panel)}
   .proxy-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-  #proxyState{font-size:26px;letter-spacing:.01em;text-shadow:0 0 22px rgba(56,189,248,.28)}
+  #proxyState{font-size:26px;font-weight:800;letter-spacing:.01em;margin-top:4px}
   .proxy-head .pxactions{margin-top:0}
   .pxactions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-  .pxactions button{
-    padding:10px 16px;border-radius:11px;border:1px solid var(--border);background:var(--panel2);color:var(--text);
-    font-size:12.5px;font-weight:800;cursor:pointer;transition:filter .12s ease,transform .12s ease,border-color .12s ease;
-  }
-  .pxactions button:hover{filter:brightness(1.12);transform:translateY(-1px)}
-  .pxactions button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
-  .pxactions button.save{background:linear-gradient(135deg,#34D399,#0EA5A0);border-color:transparent;color:#04201A;box-shadow:0 8px 20px rgba(16,185,129,.3)}
-  #proxyBtn{background:linear-gradient(135deg,rgba(34,48,79,.9),rgba(27,39,66,.9))}
+  .pxactions button{padding:10px 16px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:800;cursor:pointer;transition:filter .12s ease,transform .12s ease,border-color .12s ease}
+  .pxactions button:hover{filter:brightness(.97);transform:translateY(-1px)}
+  .pxactions button.save{background:#047857;border-color:#047857;color:#fff;box-shadow:0 8px 18px rgba(4,120,87,.22)}
   details.pxdetails{margin-top:12px;border-top:1px solid var(--border-soft);padding-top:12px}
-  details.pxdetails summary{font-size:12.5px;font-weight:800;cursor:pointer;color:var(--muted);list-style:none;display:flex;align-items:center;gap:8px;user-select:none;transition:color .12s ease}
+  details.pxdetails summary{font-size:12.5px;font-weight:800;cursor:pointer;color:var(--muted);list-style:none;display:flex;align-items:center;gap:8px;user-select:none}
   details.pxdetails summary::-webkit-details-marker{display:none}
-  details.pxdetails summary::before{content:"▸";color:var(--blue);font-size:12px;transition:transform .15s ease}
+  details.pxdetails summary::before{content:"▸";color:var(--blue-ink);font-size:12px;transition:transform .15s ease}
   details.pxdetails[open] summary::before{transform:rotate(90deg)}
   details.pxdetails summary:hover{color:var(--text)}
   .pxform{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin-top:14px}
-  .pxform input{
-    padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:#0A1120;color:#fff;
-    font-size:12.5px;outline:none;width:100%;transition:border-color .15s ease,box-shadow .15s ease;
-  }
+  .pxform input{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12.5px;outline:none;width:100%;transition:border-color .15s ease,box-shadow .15s ease}
   .pxform input::placeholder{color:var(--faint)}
-  .pxform input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(56,189,248,.16)}
+  .pxform input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,128,247,.15)}
   #proxyMsg{font-size:11.5px;color:var(--muted);margin-top:10px;min-height:14px}
-  .log-wrap{margin-top:12px;border-radius:12px;border:1px solid var(--border);background:#080C16;overflow:hidden}
-  .log-head{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border-soft);background:rgba(255,255,255,.02)}
+  .log-wrap{margin-top:12px;border-radius:12px;border:1px solid var(--border);background:#F8FAFC;overflow:hidden}
+  .log-head{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border-soft);background:#F1F5F9}
   .log-head i{width:8px;height:8px;border-radius:50%;display:block}
-  .log-head i:nth-child(1){background:#FB7185}.log-head i:nth-child(2){background:#FBBF24}.log-head i:nth-child(3){background:#34D399}
+  .log-head i:nth-child(1){background:#EF4444}.log-head i:nth-child(2){background:#F59E0B}.log-head i:nth-child(3){background:#10B981}
   .log-head span{margin-left:6px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);font-weight:800}
-  #proxyLog{
-    padding:12px 14px;font-family:Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.8;color:#9FB0CC;
-    max-height:170px;overflow-y:auto;white-space:pre-wrap;scrollbar-width:thin;
-  }
+  #proxyLog{padding:12px 14px;font-family:Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.8;color:#334155;max-height:150px;overflow-y:auto;white-space:pre-wrap;scrollbar-width:thin;background:#FFFFFF}
 
-  h2{font-size:16px;font-weight:800;margin:6px 0 14px;display:flex;align-items:center;gap:9px}
+  h2{font-size:16px;font-weight:800;margin:24px 0 14px;display:flex;align-items:center;gap:9px;color:var(--text)}
   h2::before{content:"";width:4px;height:16px;border-radius:99px;background:linear-gradient(180deg,var(--blue),var(--indigo))}
-  .accounts{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+
+  .accounts{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
   .acc{
-    position:relative;background:linear-gradient(165deg,rgba(34,48,79,.55),rgba(20,29,49,.94));
-    border:1px solid var(--border-soft);border-radius:var(--radius);padding:16px;cursor:pointer;text-align:left;color:inherit;width:100%;
-    transition:border-color .15s ease,background .15s ease,transform .15s ease,box-shadow .15s ease;overflow:hidden;
+    position:relative;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:17px;cursor:pointer;
+    text-align:left;color:inherit;width:100%;box-shadow:var(--shadow);transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease;overflow:hidden;
   }
-  .acc::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
-  .acc:hover{border-color:rgba(56,189,248,.55);transform:translateY(-3px);box-shadow:0 16px 34px rgba(2,6,18,.5)}
-  .acc:active{transform:translateY(-1px)}
+  .acc:hover{border-color:#A9C8F8;transform:translateY(-2px);box-shadow:var(--shadow-hover)}
+  .acc:active{transform:translateY(0)}
   .acc:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
   .acc-top{display:flex;align-items:center;gap:12px}
-  .dot{
-    width:44px;height:44px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
-    font-weight:800;font-size:17px;color:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.07),0 6px 14px rgba(0,0,0,.35);
-  }
-  .acc-name{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .acc-email{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
-  .pill{
-    margin-left:auto;flex:none;font-size:9.5px;font-weight:800;padding:5px 10px;border-radius:999px;background:#232F49;color:var(--muted);
-    letter-spacing:.04em;display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;
-  }
-  .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
-  .pill.login{background:rgba(52,211,153,.14);color:#5EEAD4;border-color:rgba(52,211,153,.25)}
-  .pill.perlu_login{background:rgba(251,191,36,.14);color:#FCD34D;border-color:rgba(251,191,36,.25)}
-  .usage{margin-top:15px}
-  .usage-top{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;margin-bottom:7px}
-  .usage-top .k{color:var(--faint)}
-  .usage-top .v{font-weight:800;color:var(--green);font-size:14px}
-  .usage-top .v.low{color:var(--orange)}.usage-top .v.empty{color:var(--red)}
-  .bar{height:9px;border-radius:999px;background:#1F2B44;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
-  .bar>div{height:100%;border-radius:999px;background:linear-gradient(90deg,#34D399,#22D3EE);transition:width .35s ease}
-  .bar>div.low{background:linear-gradient(90deg,#FBBF24,#F59E0B)}
-  .bar>div.empty{background:linear-gradient(90deg,#FB7185,#EF4444)}
-  .usage-note{font-size:11px;color:var(--muted);margin-top:7px;line-height:1.6}
-  .acc-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:14px;padding-top:13px;border-top:1px solid var(--border-soft);font-size:12px}
-  .acc-stats .k{color:var(--faint)}
-  .acc-stats .v{color:#D7DEEB;font-weight:600;text-align:right}
-  .proxy-line{display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:13px;border-top:1px solid var(--border-soft);font-size:12px}
-  .proxy-line .pdot{width:9px;height:9px;border-radius:50%;flex:none;background:#64748B}
-  .proxy-line .pdot.ok{background:#34D399;box-shadow:0 0 0 3px rgba(52,211,153,.16)}
-  .proxy-line .pdot.bad{background:#FB7185;box-shadow:0 0 0 3px rgba(251,113,133,.16)}
-  .proxy-line .pdot.busy{background:#FBBF24;animation:blink 1s ease-in-out infinite}
-  @keyframes blink{50%{opacity:.35}}
-  .proxy-line .pip{color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .proxy-line button{
-    padding:6px 12px;border-radius:9px;border:1px solid var(--border);background:var(--panel2);color:var(--text);
-    font-size:11.5px;font-weight:800;cursor:pointer;flex:none;transition:border-color .12s ease,color .12s ease,background .12s ease;
-  }
-  .proxy-line button:hover{border-color:var(--green);color:#6EE7B7;background:rgba(52,211,153,.1)}
+  .dot{width:42px;height:42px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;color:#fff;box-shadow:0 0 0 3px rgba(15,23,42,.05),0 4px 10px rgba(15,23,42,.18)}
+  .acc-name{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+  .acc-email{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+  .pill{margin-left:auto;flex:none;font-size:9px;font-weight:800;padding:4px 9px;border-radius:999px;background:#EEF1F6;color:var(--muted);letter-spacing:.04em;display:inline-flex;align-items:center;gap:5px;border:1px solid transparent}
+  .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .pill.login{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
+  .pill.perlu_login{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
 
-  .guide{
-    margin-top:24px;background:linear-gradient(160deg,rgba(34,48,79,.5),rgba(20,29,49,.8));
-    border:1px solid var(--border-soft);border-left:3px solid var(--blue);border-radius:var(--radius);padding:18px 20px;
-    font-size:12.5px;line-height:1.9;color:#C7D2E4;
-  }
-  .guide b{color:#fff}
-  footer{margin-top:18px;font-size:11px;color:var(--faint);text-align:center;line-height:1.6}
-
-  .toolbar{
-    display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-    margin-top:16px;padding:10px 14px;border:1px solid var(--border-soft);border-radius:14px;
-    background:linear-gradient(160deg,rgba(34,48,79,.45),rgba(20,29,49,.75));
-  }
-  .toolbar-hint{font-size:11.5px;color:var(--muted);line-height:1.5}
-  .approval{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:11px;padding:8px 10px;border-radius:10px;background:rgba(10,17,32,.55);border:1px solid var(--border-soft);font-size:11px}
+  .approval{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:11px;padding:7px 10px;border-radius:10px;background:var(--bg-fill-secondary);border:1px solid var(--border-separator);font-size:11px}
   .approval-badge{display:inline-flex;align-items:center;gap:6px;font-weight:800;font-size:10.5px;letter-spacing:.02em;padding:3px 9px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
   .approval-badge i{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
-  .approval-badge.st-off{background:#232F49;color:#9AA7C0;border-color:rgba(148,163,184,.18)}
-  .approval-badge.st-idle{background:rgba(56,189,248,.12);color:#7DD3FC;border-color:rgba(56,189,248,.25)}
-  .approval-badge.st-pending{background:rgba(251,191,36,.14);color:#FCD34D;border-color:rgba(251,191,36,.3)}
+  .approval-badge.st-off{background:#EEF1F6;color:#4B5A73;border-color:#DDE3EC}
+  .approval-badge.st-idle{background:#E0F2FE;color:#0369A1;border-color:#BAE6FD}
+  .approval-badge.st-pending{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
   .approval-badge.st-pending i{animation:blink 1s ease-in-out infinite}
-  .approval-badge.st-acted{background:rgba(52,211,153,.15);color:#6EE7B7;border-color:rgba(52,211,153,.32)}
-  .approval-badge.st-blocked{background:rgba(251,113,133,.15);color:#FDA4AF;border-color:rgba(251,113,133,.32)}
+  .approval-badge.st-acted{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
+  .approval-badge.st-blocked{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
   .approval-meta{color:var(--muted);font-size:10.5px;line-height:1.45;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .toggle{
-    display:inline-flex;align-items:center;gap:10px;padding:8px 12px;border-radius:11px;
-    border:1px solid var(--border);background:var(--panel);cursor:pointer;user-select:none;flex:none;
-    font-size:12.5px;font-weight:700;transition:background .14s ease,border-color .14s ease;
-  }
-  .toggle:hover{background:var(--panel2);border-color:#3A4B70}
+
+  .usage-block{margin-top:13px}
+  .usage-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:1.5;margin-bottom:7px;color:var(--muted)}
+  .usage-top .u-plan{color:var(--text);font-weight:800}
+  .usage-top .u-used{color:var(--text);font-weight:700}
+  .usage-top .dotsep{color:#94A3B8}
+  .usage-note{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.55}
+  .bar{height:8px;border-radius:999px;background:var(--panel3);overflow:hidden}
+  .bar>div{height:100%;border-radius:999px;background:var(--green);transition:width .35s ease}
+  .bar>div.warn{background:var(--orange)}
+  .bar>div.crit{background:var(--red)}
+  .bar.tok-bar{height:7px}
+  .bar.tok-bar>div{background:var(--indigo)}
+  .tok-block{margin-top:11px;padding-top:11px;border-top:1px dashed var(--border-separator)}
+  .tok-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;margin-bottom:6px}
+  .tok-title{font-weight:800;color:var(--indigo-ink)}
+  .tok-meta{color:var(--muted);font-size:11px}
+  .tok-empty{color:var(--muted);font-size:11px}
+
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px;background:#F1F3F7;color:#4B5A73;border:1px solid #E2E6EE;line-height:1.4}
+  .chip.ok{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
+  .chip i{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+
+  .acc-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:11px}
+  .scrape-time{font-size:10px;color:var(--muted);white-space:nowrap}
+
+  .proxy-line{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid var(--border-separator);font-size:11.5px}
+  .proxy-line .pdot{width:8px;height:8px;border-radius:50%;flex:none;background:#94A3B8}
+  .proxy-line .pdot.ok{background:var(--green)}
+  .proxy-line .pdot.bad{background:var(--red)}
+  .proxy-line .pdot.busy{background:var(--orange);animation:blink 1s ease-in-out infinite}
+  @keyframes blink{50%{opacity:.35}}
+  .proxy-line .pip{color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .proxy-line button{padding:5px 10px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:10.5px;font-weight:800;cursor:pointer;flex:none}
+  .proxy-line button:hover{border-color:var(--green-ink);color:var(--green-ink);background:#ECFDF5}
+
+  .acc-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px 14px;margin-top:12px;padding-top:11px;border-top:1px solid var(--border-separator);font-size:11.5px}
+  .acc-stats .k{color:var(--muted)}
+  .acc-stats .v{color:var(--text);font-weight:600;text-align:right}
+
+  .guide{margin-top:22px;background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--blue);border-radius:var(--radius);padding:16px 18px;font-size:12.5px;line-height:1.85;color:var(--muted);box-shadow:var(--shadow)}
+  .guide b{color:var(--text)}
+  footer{margin-top:18px;font-size:11px;color:var(--muted);text-align:center;line-height:1.6}
+
+  .toggle{display:inline-flex;align-items:center;gap:10px;padding:8px 12px;border-radius:12px;border:1px solid var(--border);background:var(--panel);cursor:pointer;user-select:none;flex:none;font-size:12.5px;font-weight:700;transition:background .14s ease,border-color .14s ease}
+  .toggle:hover{background:var(--panel2);border-color:#CBD5E1}
   .toggle input{position:absolute;opacity:0;width:0;height:0;pointer-events:none}
-  .toggle .track{width:38px;height:22px;border-radius:999px;background:#2A3754;position:relative;flex:none;transition:background .18s ease;box-shadow:inset 0 1px 2px rgba(0,0,0,.45)}
-  .toggle .knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#94A3B8;transition:transform .18s ease,background .18s ease}
-  .toggle input:checked + .track{background:linear-gradient(135deg,#34D399,#0EA5A0);box-shadow:0 0 0 3px rgba(52,211,153,.16),inset 0 1px 2px rgba(0,0,0,.3)}
+  .toggle .track{width:38px;height:22px;border-radius:999px;background:#CBD5E1;position:relative;flex:none;transition:background .18s ease;box-shadow:inset 0 1px 2px rgba(15,23,42,.15)}
+  .toggle .knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.3);transition:transform .18s ease,background .18s ease}
+  .toggle input:checked + .track{background:var(--green)}
   .toggle input:checked + .track .knob{transform:translateX(16px);background:#fff}
   .toggle input:focus-visible + .track{outline:2px solid var(--blue);outline-offset:2px}
   .toggle .toggle-label{display:inline-flex;align-items:center;gap:7px;color:var(--text);white-space:nowrap}
-  .toggle .toggle-label b{font-weight:800;font-size:10.5px;letter-spacing:.03em;padding:2px 9px;border-radius:999px;background:#232F49;color:var(--muted);transition:background .16s ease,color .16s ease}
-  .toggle input:checked ~ .toggle-label b{background:rgba(52,211,153,.16);color:#6EE7B7}
-  @media (max-width:640px){.toolbar-hint{display:none}.toolbar{justify-content:flex-start}}
+  .toggle .toggle-label b{font-weight:800;font-size:10.5px;letter-spacing:.03em;padding:2px 9px;border-radius:999px;background:#EEF1F6;color:var(--muted);transition:background .16s ease,color .16s ease}
+  .toggle input:checked ~ .toggle-label b{background:#D1FAE5;color:#047857}
+
+  @media (max-width:980px){
+    .bento{grid-template-columns:repeat(6,1fr)}
+    .bento-card{grid-column:span 6}
+    .b3{grid-column:span 3}
+    .b5,.b7{grid-column:span 6}
+    .broadcast-grid{grid-template-columns:1fr}
+    .broadcast-side{border-left:none;border-top:1px solid var(--border-separator);padding-left:0;padding-top:14px}
+  }
   @media (max-width:760px){
     body{padding:20px 16px 28px}
-    .cards{grid-template-columns:repeat(2,1fr)}
-    .pxform{grid-template-columns:1fr 1fr}
-    .pxform input[style]{grid-column:span 2!important}
     .actions{width:100%}
     .actions button{flex:1;justify-content:center}
+    .pxform{grid-template-columns:1fr 1fr}
+    .pxform input[style]{grid-column:span 2!important}
+    .summary-grid{grid-template-columns:1fr 1fr}
   }
-  @media (prefers-reduced-motion:reduce){
-    *{animation:none!important;transition:none!important}
+  @media (max-width:560px){
+    .bento{grid-template-columns:1fr}
+    .bento-card,.b3{grid-column:auto}
+    .toolbar-hint{display:none}
+    .summary-grid{grid-template-columns:1fr}
+    .accounts{grid-template-columns:1fr}
   }
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -238,67 +323,134 @@
     </div>
   </header>
 
-  <div class="toolbar">
-    <label class="toggle" title="Setujui otomatis permintaan yang aman">
-      <input type="checkbox" id="autoApproveToggle">
-      <span class="track"><span class="knob"></span></span>
-      <span class="toggle-label">Auto approve <b id="autoApproveState">Off</b></span>
-    </label>
-    <span class="toolbar-hint">Kalau aktif, permintaan yang aman disetujui otomatis tanpa klik manual.</span>
-  </div>
+  <div class="bento">
+    <div class="bento-card b12 toolbar">
+      <label class="toggle" title="Setujui otomatis permintaan yang aman">
+        <input type="checkbox" id="autoApproveToggle">
+        <span class="track"><span class="knob"></span></span>
+        <span class="toggle-label">Auto approve <b id="autoApproveState">Off</b></span>
+      </label>
+      <span class="toolbar-hint">Kalau aktif, permintaan yang aman disetujui otomatis tanpa klik manual.</span>
+    </div>
 
-  <section class="cards">
-    <div class="card blue">
+    <div class="bento-card b3 stat-card blue">
       <div class="card-top"><span class="label">Total Akun</span><span class="ico">&#128101;</span></div>
       <div class="value" id="cTotal">–</div>
       <div class="note">tersimpan di aplikasi ini</div>
     </div>
-    <div class="card green">
+    <div class="bento-card b3 stat-card green">
       <div class="card-top"><span class="label">Sudah Login</span><span class="ico">&#10003;</span></div>
       <div class="value" id="cLogin">–</div>
       <div class="note">sesi aktif terdeteksi</div>
     </div>
-    <div class="card orange">
+    <div class="bento-card b3 stat-card orange">
       <div class="card-top"><span class="label">Perlu Login</span><span class="ico">&#9888;</span></div>
       <div class="value" id="cNeed">–</div>
       <div class="note">klik akunnya untuk login</div>
     </div>
-    <div class="card">
+    <div class="bento-card b3 stat-card">
       <div class="card-top"><span class="label">App Dibuka</span><span class="ico">&#128640;</span></div>
       <div class="value" id="cLaunch">–</div>
       <div class="note" id="cLaunchNote">kali</div>
     </div>
-  </section>
 
-  <section class="card" id="proxyCard">
-    <div class="proxy-head">
-      <div>
-        <div class="label">Status Proxy (SSH SOCKS5)</div>
-        <div class="value" id="proxyState">–</div>
-        <div class="note" id="proxyNote">–</div>
+    <section class="bento-card b7" id="summaryCard">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow-sm">Ringkasan global</div>
+          <h3>Semua akun</h3>
+        </div>
+        <span class="tag-muted" id="summaryNote">dari data terbaca</span>
       </div>
-      <div class="pxactions">
-        <button id="proxyBtn">Proxy: ...</button>
+      <div class="summary-grid">
+        <div class="metric metric-indigo">
+          <div class="metric-label">Total token tambahan</div>
+          <div class="metric-value" id="summaryTokens">–</div>
+          <div class="metric-sub">gabungan semua akun</div>
+        </div>
+        <div class="metric metric-amber">
+          <div class="metric-label">Usage &gt; 80%</div>
+          <div class="metric-value" id="summaryHighUsage">–</div>
+          <div class="metric-sub">akun mendekati batas</div>
+        </div>
+        <div class="metric metric-blue">
+          <div class="metric-label">Reset hari ini</div>
+          <div class="metric-value" id="summaryResetToday">–</div>
+          <div class="metric-sub">kuota mingguan</div>
+        </div>
       </div>
-    </div>
-    <details class="pxdetails">
-      <summary>Pengaturan Proxy (SSH SOCKS5)</summary>
-      <div class="pxform">
-        <input id="pxHost" placeholder="IP / Host VPS">
-        <input id="pxSshPort" placeholder="Port SSH" type="number">
-        <input id="pxLocalPort" placeholder="Port lokal" type="number">
-        <input id="pxUser" placeholder="User SSH">
-        <input id="pxPassword" placeholder="Password SSH (disimpan lokal, kosongkan bila tetap)" type="password" style="grid-column:span 2">
+    </section>
+
+    <section class="bento-card b5" id="approvalCenterCard">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow-sm">Pusat persetujuan</div>
+          <h3>Pending lintas akun</h3>
+        </div>
+        <button type="button" class="mini-btn" id="approvalRefreshBtn">&#8635; Muat ulang</button>
       </div>
-      <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
-      <div class="note">Password hanya dipakai selama app jalan dan tidak disimpan.</div>
-    </details>
-    <div id="proxyMsg"></div>
-    <div class="log-wrap">
-      <div class="log-head"><i></i><i></i><i></i><span>proxy log</span></div>
-      <div id="proxyLog"></div>
-    </div>
-  </section>
+      <div id="approvalCenterList" class="approval-center-list">
+        <div class="empty-state">Belum ada data approval pending. Klik <b>Muat ulang</b> atau buka akun.</div>
+      </div>
+    </section>
+
+    <section class="bento-card b12" id="broadcastCard">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow-sm">Broadcast</div>
+          <h3>Kirim satu pesan ke beberapa akun</h3>
+        </div>
+        <span class="tag-muted" id="broadcastCount">0 akun dipilih</span>
+      </div>
+      <div class="broadcast-grid">
+        <div class="broadcast-compose">
+          <textarea id="broadcastText" class="rounded-12" rows="4" placeholder="Tulis satu pesan untuk akun terpilih…"></textarea>
+          <div class="broadcast-accounts" id="broadcastAccounts"></div>
+          <div class="broadcast-actions">
+            <label class="chk-all"><input type="checkbox" id="broadcastSelectAll" checked> <span>Pilih semua</span></label>
+            <button type="button" id="broadcastSendBtn" class="btn-primary">Kirim ke akun terpilih</button>
+          </div>
+          <div class="hint-small" id="broadcastMsg"></div>
+        </div>
+        <div class="broadcast-side">
+          <div class="side-title">Progres</div>
+          <div id="broadcastProgress" class="progress-list"><div class="empty-state">Belum ada broadcast.</div></div>
+          <div class="side-title" style="margin-top:12px">Balasan masuk</div>
+          <div id="broadcastReplies" class="reply-list"><div class="empty-state">Belum ada balasan.</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="bento-card b12" id="proxyCard">
+      <div class="proxy-head">
+        <div>
+          <div class="label" style="font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Status Proxy (SSH SOCKS5)</div>
+          <div class="value" id="proxyState">–</div>
+          <div class="note" id="proxyNote" style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.55">–</div>
+        </div>
+        <div class="pxactions">
+          <button id="proxyBtn">Proxy: ...</button>
+        </div>
+      </div>
+      <details class="pxdetails">
+        <summary>Pengaturan Proxy (SSH SOCKS5)</summary>
+        <div class="pxform">
+          <input id="pxHost" placeholder="IP / Host VPS">
+          <input id="pxSshPort" placeholder="Port SSH" type="number">
+          <input id="pxLocalPort" placeholder="Port lokal" type="number">
+          <input id="pxUser" placeholder="User SSH">
+          <input id="pxPassword" placeholder="Password SSH (disimpan lokal, kosongkan bila tetap)" type="password" style="grid-column:span 2">
+        </div>
+        <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
+        <div class="note" style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.5">Password hanya dipakai selama app jalan dan tidak disimpan.</div>
+      </details>
+      <div id="proxyMsg"></div>
+      <div class="log-wrap">
+        <div class="log-head"><i></i><i></i><i></i><span>proxy log</span></div>
+        <div id="proxyLog"></div>
+      </div>
+    </section>
+  </div>
 
   <h2>Akun Saya</h2>
   <section class="accounts" id="accounts"></section>
@@ -327,26 +479,159 @@
     if (a.status === 'perlu_login') return 'PERLU LOGIN';
     return 'MEMERIKSA…';
   }
+  function numOrNull(v) { return (typeof v === 'number' && isFinite(v)) ? v : null; }
+  function pickUsage(a) {
+    if (numOrNull(a.usage_percent) !== null) return a.usage_percent;
+    if (numOrNull(a.usage_used_percent) !== null && a.usage_used_percent >= 0) return a.usage_used_percent;
+    return null;
+  }
+  function fmtTokens(n) {
+    if (n === null || !isFinite(n)) return null;
+    var units = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+    for (var i = 0; i < units.length; i++) {
+      if (Math.abs(n) >= units[i][0]) {
+        var v = n / units[i][0];
+        var txt = v.toLocaleString('id-ID', { maximumFractionDigits: 1 });
+        return txt + units[i][1];
+      }
+    }
+    return Math.round(n).toLocaleString('id-ID');
+  }
+  function parseTokenText(txt) {
+    if (!txt) return null;
+    var m = String(txt).match(/([\d.,]+)\s*([KMBT])\b/i);
+    if (!m) return null;
+    var n = parseFloat(String(m[1]).replace(',', '.'));
+    if (!isFinite(n)) return null;
+    var mult = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 }[m[2].toUpperCase()] || 1;
+    return n * mult;
+  }
+  function tokenLeftValue(a) {
+    if (numOrNull(a.additional_tokens_left_value) !== null) return a.additional_tokens_left_value;
+    return parseTokenText(a.additional_tokens_left_text);
+  }
+  function resetLabel(t) {
+    if (!t) return '';
+    var s = String(t).trim();
+    var m = s.match(/resets?\s+on\s+(.+)$/i);
+    if (m) return 'reset ' + m[1];
+    if (/^reset\b/i.test(s)) return s;
+    return 'reset ' + s;
+  }
+  function isResetToday(txt, now) {
+    var s = String(txt || '').toLowerCase();
+    if (!s) return false;
+    if (/hari ini|\btoday\b/.test(s)) return true;
+    var months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, mei: 4, jun: 5, jul: 6, aug: 7, agu: 7, sep: 8, oct: 9, okt: 9, nov: 10, dec: 11, des: 11 };
+    var d = null, m = null;
+    var m1 = s.match(/(\d{1,2})\s*(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|sep|oct|okt|nov|dec|des)/);
+    var m2 = s.match(/(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|sep|oct|okt|nov|dec|des)[a-z]*\.?\s+(\d{1,2})/);
+    if (m1) { d = parseInt(m1[1], 10); m = months[m1[2]]; }
+    else if (m2) { d = parseInt(m2[2], 10); m = months[m2[1]]; }
+    if (d === null || m === undefined) return false;
+    return d === now.getDate() && m === now.getMonth();
+  }
 
   function usageHtml(a) {
-    var used = (typeof a.usage_used_percent === 'number') ? a.usage_used_percent : -1;
-    if (used < 0) {
-      return '<div class="usage"><div class="usage-note">Sisa usage: belum terbaca. ' +
-        'Buka akun ini (atau Settings \u2192 Usage di Muse) agar terbaca otomatis.</div></div>';
+    var used = pickUsage(a);
+    var plan = a.plan_name || a.plan || '';
+    var reset = resetLabel(a.usage_reset_text || a.usage_reset || '');
+    var extra = a.usage_extra || '';
+    if (used === null) {
+      var pre = plan ? '<span class="u-plan">' + esc(plan) + '</span><span class="dotsep">\u00b7</span>' : '';
+      return '<div class="usage">' +
+        '<div class="usage-top">' + pre + '<span>Usage: Belum terbaca</span></div>' +
+        '<div class="bar"><div style="width:0%"></div></div>' +
+        '<div class="usage-note">Buka akun ini (atau Settings \u2192 Usage di Muse) agar kuota terbaca otomatis.</div>' +
+        '</div>';
     }
-    var left = Math.max(0, Math.min(100, 100 - used));
-    var cls = left <= 10 ? 'empty' : (left <= 30 ? 'low' : '');
-    var note = [];
-    if (a.plan) note.push('Plan ' + a.plan);
-    note.push('terpakai ' + Math.round(used) + '% minggu ini');
-    if (a.usage_reset) note.push('reset: ' + a.usage_reset);
-    if (a.usage_extra) note.push(a.usage_extra);
-    if (a.username) note.push('@' + a.username);
+    var pct = Math.max(0, Math.min(100, used));
+    var cls = used >= 90 ? 'crit' : (used >= 80 ? 'warn' : '');
+    var arr = ['<span class="u-plan">' + esc(plan || 'Plan belum terbaca') + '</span>',
+      '<span class="u-used">' + Math.round(used) + '% minggu ini</span>'];
+    if (reset) arr.push('<span class="u-reset">' + esc(reset) + '</span>');
     return '<div class="usage">' +
-      '<div class="usage-top"><span class="k">Sisa usage mingguan</span>' +
-      '<span class="v ' + cls + '">' + Math.round(left) + '%</span></div>' +
-      '<div class="bar"><div class="' + cls + '" style="width:' + left + '%"></div></div>' +
-      '<div class="usage-note">' + esc(note.join(' \u2022 ')) + '</div></div>';
+      '<div class="usage-top">' + arr.join('<span class="dotsep">\u00b7</span>') + '</div>' +
+      '<div class="bar"><div class="' + cls + '" style="width:' + pct + '%"></div></div>' +
+      (extra ? '<div class="usage-note">' + esc(extra) + '</div>' : '') +
+      '</div>';
+  }
+
+  function tokensHtml(a) {
+    var pct = numOrNull(a.additional_tokens_percent);
+    var leftTxt = a.additional_tokens_left_text || '';
+    var leftVal = tokenLeftValue(a);
+    if (pct === null && !leftTxt && leftVal === null) {
+      return '<div class="tok-block"><div class="tok-head"><span class="tok-title">Token tambahan</span><span class="tok-empty">Belum terbaca</span></div></div>';
+    }
+    var p = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+    var bits = [];
+    if (pct !== null) bits.push(Math.round(pct) + '% terpakai');
+    if (leftTxt) bits.push(leftTxt);
+    else if (leftVal !== null) bits.push(fmtTokens(leftVal) + ' tokens left');
+    return '<div class="tok-block">' +
+      '<div class="tok-head"><span class="tok-title">Token tambahan</span><span class="tok-meta">' + esc(bits.join(' \u00b7 ')) + '</span></div>' +
+      '<div class="bar tok-bar"><div style="width:' + p + '%"></div></div></div>';
+  }
+
+  function badgesHtml(a) {
+    var chips = [];
+    if (typeof a.whatsapp_connected === 'boolean') {
+      chips.push('<span class="chip ' + (a.whatsapp_connected ? 'ok' : '') + '"><i></i>WhatsApp ' + (a.whatsapp_connected ? 'tersambung' : 'belum tersambung') + '</span>');
+    }
+    if (numOrNull(a.connectors_connected_count) !== null && a.connectors_connected_count > 0) {
+      chips.push('<span class="chip">' + Math.round(a.connectors_connected_count) + ' connector</span>');
+    }
+    if (numOrNull(a.wallet_methods_count) !== null && a.wallet_methods_count > 0) {
+      chips.push('<span class="chip">' + Math.round(a.wallet_methods_count) + ' metode bayar</span>');
+    }
+    if (numOrNull(a.secure_store_count) !== null && a.secure_store_count > 0) {
+      chips.push('<span class="chip">' + Math.round(a.secure_store_count) + ' password</span>');
+    }
+    if (numOrNull(a.devices_count) !== null && a.devices_count > 0) {
+      var title = a.other_devices_text ? ' title="' + esc(a.other_devices_text) + '"' : '';
+      chips.push('<span class="chip"' + title + '>' + Math.round(a.devices_count) + ' perangkat lain</span>');
+    }
+    if (!chips.length) return '';
+    return '<div class="chips">' + chips.join('') + '</div>';
+  }
+
+  function scrapeLabel(a) {
+    var raw = a.settings_scraped_at;
+    if (!raw) return 'belum diperbarui';
+    var d;
+    if (typeof raw === 'number') d = new Date(raw > 1e12 ? raw : raw * 1000);
+    else d = new Date(raw);
+    if (isNaN(d.getTime())) return 'belum diperbarui';
+    try {
+      return 'diperbarui ' + d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return 'belum diperbarui'; }
+  }
+  function scrapeHtml(a) {
+    return '<div class="acc-foot">' +
+      '<button type="button" class="mini-btn" data-scrape="' + esc(a.id) + '">&#8635; Perbarui kuota</button>' +
+      '<span class="scrape-time">' + esc(scrapeLabel(a)) + '</span></div>';
+  }
+
+  function summaryData(accounts) {
+    var tokenTotal = null, anyToken = false, usageKnown = false, high = 0, resetKnown = false, resetToday = 0;
+    var now = new Date();
+    accounts.forEach(function (a) {
+      var t = tokenLeftValue(a);
+      if (t !== null) { anyToken = true; tokenTotal = (tokenTotal || 0) + t; }
+      var u = pickUsage(a);
+      if (u !== null) { usageKnown = true; if (u > 80) high++; }
+      var rt = a.usage_reset_text || a.usage_reset || '';
+      if (rt) { resetKnown = true; if (isResetToday(rt, now)) resetToday++; }
+    });
+    return {
+      tokens: anyToken ? (fmtTokens(tokenTotal) + ' tokens') : 'Belum terbaca',
+      tokensEmpty: !anyToken,
+      highUsage: usageKnown ? String(high) : 'Belum terbaca',
+      highEmpty: !usageKnown,
+      resetToday: resetKnown ? String(resetToday) : 'Belum terbaca',
+      resetEmpty: !resetKnown
+    };
   }
 
   function proxyLineHtml(a, s) {
@@ -356,7 +641,7 @@
       : (a.proxy_checked_at ? 'Cek terakhir gagal' : 'Proxy belum dicek'));
     return '<div class="proxy-line"><i class="pdot ' + dotCls + '"></i>' +
       '<span class="pip">' + esc(txt) + '</span>' +
-      '<button data-check="' + esc(a.id) + '">Cek Proxy</button></div>';
+      '<button type="button" data-check="' + esc(a.id) + '">Cek Proxy</button></div>';
   }
   function approvalInfo(a, s) {
     var hasField = typeof a.approval_status === 'string' && a.approval_status !== '';
@@ -395,11 +680,163 @@
       (meta.length ? '<span class="approval-meta">' + esc(meta.join(' \u2022 ')) + '</span>' : '') +
       '</div>';
   }
+
+  function accountName(id) {
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].name || list[i].email || id;
+    return id;
+  }
+
+  /* Approvals center */
+  function approvalCenterKey(acc) { return acc && (acc.accountId || acc.account_id || acc.id); }
+  function renderApprovalCenter() {
+    var host = document.getElementById('approvalCenterList');
+    if (!host) return;
+    var data = window.__pendingApprovals;
+    if (!Array.isArray(data)) {
+      host.innerHTML = '<div class="empty-state">Belum ada data approval pending. Klik <b>Muat ulang</b> atau buka akun.</div>';
+      return;
+    }
+    var groups = data.filter(function (g) { return g && ((g.items && g.items.length) || g.count > 0); });
+    if (!groups.length) {
+      host.innerHTML = '<div class="empty-state">Tidak ada permintaan yang menunggu persetujuan.</div>';
+      return;
+    }
+    var html = '';
+    groups.forEach(function (g) {
+      var aid = approvalCenterKey(g) || '';
+      var items = Array.isArray(g.items) ? g.items : [];
+      html += '<div class="ap-group">' +
+        '<div class="ap-group-head"><span>' + esc(accountName(aid)) + '</span>' +
+        '<span class="ap-count">' + (g.count || items.length) + ' pending</span></div>';
+      items.forEach(function (it, idx) {
+        var title = (it && (it.title || it.label)) || 'Permintaan tanpa judul';
+        var sum = (it && it.summary) || '';
+        html += '<div class="ap-item"><div class="ap-item-text">' +
+          '<div class="ap-item-title">' + esc(title) + '</div>' +
+          (sum ? '<div class="ap-item-sum">' + esc(sum) + '</div>' : '') +
+          '</div><div class="ap-actions">' +
+          '<button type="button" class="btn-ghost-ok" data-ap-action="approve" data-ap-account="' + esc(aid) + '" data-ap-index="' + idx + '">Setujui</button>' +
+          '<button type="button" class="btn-ghost-danger" data-ap-action="deny" data-ap-account="' + esc(aid) + '" data-ap-index="' + idx + '">Tolak</button>' +
+          '</div></div>';
+      });
+      html += '</div>';
+    });
+    host.innerHTML = html;
+  }
+  window.onPendingApprovals = function (list) {
+    window.__pendingApprovals = Array.isArray(list) ? list : [];
+    renderApprovalCenter();
+  };
+
+  /* Broadcast */
+  if (!window.__bcast) {
+    window.__bcast = { activeId: null, targetIds: [], progress: {}, replies: [], sending: false, sel: {} };
+  }
+  function getBcast() { return window.__bcast; }
+  function selIds() {
+    var b = getBcast();
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    var ids = [];
+    list.forEach(function (a) { if (b.sel[a.id]) ids.push(a.id); });
+    return ids;
+  }
+  function renderBroadcastAccounts() {
+    var host = document.getElementById('broadcastAccounts');
+    if (!host) return;
+    var b = getBcast();
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    var firstTime = !window.__bcastInit;
+    if (firstTime) {
+      window.__bcastInit = true;
+      list.forEach(function (a) { if (b.sel[a.id] === undefined) b.sel[a.id] = true; });
+    }
+    var html = '';
+    list.forEach(function (a) {
+      var checked = !!b.sel[a.id];
+      html += '<label class="chk"><input type="checkbox" data-bcast-acc="' + esc(a.id) + '"' + (checked ? ' checked' : '') + '>' +
+        '<span class="chk-dot" style="background:' + esc(a.color || '#2F80F7') + '"></span>' +
+        '<span>' + esc(a.name || a.email || a.id) + '</span></label>';
+    });
+    host.innerHTML = html || '<div class="empty-state">Belum ada akun untuk dipilih.</div>';
+    var ids = selIds();
+    var countEl = document.getElementById('broadcastCount');
+    if (countEl) countEl.textContent = ids.length + ' akun dipilih';
+    var all = document.getElementById('broadcastSelectAll');
+    if (all) {
+      all.checked = list.length > 0 && ids.length === list.length;
+      all.indeterminate = ids.length > 0 && ids.length < list.length;
+    }
+  }
+  function renderBroadcastResults() {
+    var b = getBcast();
+    var progHost = document.getElementById('broadcastProgress');
+    var replyHost = document.getElementById('broadcastReplies');
+    if (progHost) {
+      if (!b.activeId && !Object.keys(b.progress).length) {
+        progHost.innerHTML = '<div class="empty-state">Belum ada broadcast.</div>';
+      } else {
+        var ids = b.targetIds.length ? b.targetIds : Object.keys(b.progress);
+        var html = '';
+        ids.forEach(function (id) {
+          var p = b.progress[id];
+          var st = p ? p.status : 'queued';
+          var lbl = st === 'sent' ? 'Terkirim' : (st === 'skipped' ? 'Dilewati' : (st === 'failed' ? 'Gagal' : 'Menunggu…'));
+          html += '<div class="prog-row"><span class="prog-name">' + esc(accountName(id)) + '</span>' +
+            (p && p.detail ? '<span class="prog-detail" title="' + esc(p.detail) + '">' + esc(p.detail) + '</span>' : '') +
+            '<span class="st-chip ' + esc(st) + '">' + esc(lbl) + '</span></div>';
+        });
+        progHost.innerHTML = html || '<div class="empty-state">Belum ada broadcast.</div>';
+      }
+    }
+    if (replyHost) {
+      if (!b.replies.length) {
+        replyHost.innerHTML = '<div class="empty-state">Belum ada balasan.</div>';
+      } else {
+        replyHost.innerHTML = b.replies.map(function (r) {
+          var n = (r.messageIds && r.messageIds.length) || 0;
+          return '<div class="prog-row"><span class="prog-name">' + esc(accountName(r.accountId)) + '</span>' +
+            '<span class="st-chip sent">' + n + ' balasan</span></div>';
+        }).join('');
+      }
+    }
+    var btn = document.getElementById('broadcastSendBtn');
+    if (btn) btn.disabled = !!b.sending;
+  }
+  function renderBroadcast() {
+    renderBroadcastAccounts();
+    renderBroadcastResults();
+  }
+  window.onBroadcastProgress = function (p) {
+    if (!p) return;
+    var b = getBcast();
+    if (p.broadcastId && b.activeId && p.broadcastId !== b.activeId) return;
+    if (p.accountId) {
+      b.progress[p.accountId] = { status: p.status || 'queued', detail: p.detail || '' };
+      var all = b.targetIds.length > 0 && b.targetIds.every(function (id) { return !!b.progress[id]; });
+      if (all) b.sending = false;
+    }
+    renderBroadcastResults();
+  };
+  window.onBroadcastReply = function (r) {
+    if (!r) return;
+    var b = getBcast();
+    if (r.broadcastId && b.activeId && r.broadcastId !== b.activeId) return;
+    b.replies.push({ accountId: r.accountId, messageIds: r.messageIds || [] });
+    renderBroadcastResults();
+  };
+
   window.render = function (s) {
+    window.__lastState = s;
     var accounts = s.accounts || [];
     var loggedIn = accounts.filter(function (a) { return a.status === 'login'; }).length;
     var needLogin = accounts.filter(function (a) { return a.status === 'perlu_login'; }).length;
     var unknown = accounts.length - loggedIn - needLogin;
+    if (Object.prototype.hasOwnProperty.call(s, 'pending_approvals')) {
+      window.__pendingApprovals = Array.isArray(s.pending_approvals) ? s.pending_approvals : [];
+    }
+    if (Array.isArray(s.broadcast_progress)) s.broadcast_progress.forEach(function (p) { window.onBroadcastProgress && window.onBroadcastProgress(p); });
+    if (Array.isArray(s.broadcast_replies)) s.broadcast_replies.forEach(function (r) { window.onBroadcastReply && window.onBroadcastReply(r); });
 
     document.getElementById('sub').innerHTML =
       'Selamat datang kembali, Bos. Ringkasan semua akun Muse dalam satu tempat.' +
@@ -412,11 +849,19 @@
     document.getElementById('cLaunchNote').textContent =
       'kali' + (unknown > 0 ? ' • ' + unknown + ' akun masih diperiksa' : '');
 
+    var sm = summaryData(accounts);
+    var stEl = document.getElementById('summaryTokens');
+    stEl.textContent = sm.tokens; stEl.className = 'metric-value' + (sm.tokensEmpty ? ' is-empty' : '');
+    var huEl = document.getElementById('summaryHighUsage');
+    huEl.textContent = sm.highUsage; huEl.className = 'metric-value' + (sm.highEmpty ? ' is-empty' : '');
+    var rtEl = document.getElementById('summaryResetToday');
+    rtEl.textContent = sm.resetToday; rtEl.className = 'metric-value' + (sm.resetEmpty ? ' is-empty' : '');
+
     var pActive = !!s.proxy_active;
     var ps = document.getElementById('proxyState');
     var pNotSet = (s.proxy_status || '').indexOf('Proxy belum diatur') === 0;
     ps.textContent = pActive ? 'AKTIF' : (pNotSet ? 'BELUM DIATUR' : 'TIDAK AKTIF');
-    ps.style.color = pActive ? '#2fbf71' : '#ef476f';
+    ps.style.color = pActive ? '#047857' : '#B91C1C';
     document.getElementById('proxyNote').textContent =
       (s.proxy_status || '') +
       (s.proxy_host ? ' • ' + (s.proxy_user || '') + '@' + s.proxy_host + ':' + (s.proxy_ssh_port || '') +
@@ -426,7 +871,7 @@
       plog.length ? plog.join('\n') : 'Log proxy kosong. Nyalakan proxy dari Pengaturan Proxy di sidebar.';
     var pb = document.getElementById('proxyBtn');
     pb.textContent = s.proxy_enabled ? 'Proxy: AKTIF (klik untuk matikan)' : 'Proxy: MATI (klik untuk nyalakan)';
-    pb.style.borderColor = s.proxy_active ? '#22C55E' : '';
+    pb.style.borderColor = s.proxy_active ? '#10B981' : '';
     document.getElementById('proxyMsg').textContent = s.proxy_status || '';
     if (!window.__pxFilled) {
       window.__pxFilled = true;
@@ -440,6 +885,7 @@
     accounts.forEach(function (a) {
       var initial = (a.name || a.email || '?').trim().charAt(0).toUpperCase() || '?';
       var el = document.createElement('button');
+      el.type = 'button';
       el.className = 'acc';
       el.innerHTML =
         '<div class="acc-top">' +
@@ -449,7 +895,9 @@
           '<span class="pill ' + esc(a.status || '') + '">' + statusLabel(a) + '</span>' +
         '</div>' +
         approvalHtml(a, s) +
-        usageHtml(a) +
+        '<div class="usage-block">' + usageHtml(a) + tokensHtml(a) + '</div>' +
+        badgesHtml(a) +
+        scrapeHtml(a) +
         proxyLineHtml(a, s) +
         '<div class="acc-stats">' +
           '<span class="k">Dibuka</span><span class="v">' + (a.open_count || 0) + ' kali</span>' +
@@ -460,6 +908,13 @@
       el.onclick = function () { send({ type: 'switch', id: a.id }); };
       var cb = el.querySelector('[data-check]');
       if (cb) cb.onclick = function (ev) { ev.stopPropagation(); send({ type: 'check_proxy', id: a.id }); };
+      var sb = el.querySelector('[data-scrape]');
+      if (sb) sb.onclick = function (ev) {
+        ev.stopPropagation();
+        sb.disabled = true;
+        sb.textContent = 'Memperbarui…';
+        send({ type: 'scrape_settings', accountId: a.id });
+      };
       box.appendChild(el);
     });
 
@@ -495,6 +950,8 @@
       guide.innerHTML = '<b>Semua akun sudah login.</b> Klik kartu akun untuk membukanya, ' +
         'atau tombol <b>Dashboard Statistik</b> di sidebar untuk kembali ke halaman ini kapan saja.';
     }
+    renderApprovalCenter();
+    renderBroadcast();
   };
 
   document.getElementById('updateBtn').onclick = function () { send({ type: 'update' }); };
@@ -516,8 +973,59 @@
       send({ type: 'toggle_auto_approve', value: aaToggleEl.checked });
     };
   }
+  var apRefresh = document.getElementById('approvalRefreshBtn');
+  if (apRefresh) apRefresh.onclick = function () { send({ type: 'get_pending_approvals' }); };
+  var apList = document.getElementById('approvalCenterList');
+  if (apList) apList.onclick = function (ev) {
+    var t = ev.target && ev.target.closest ? ev.target.closest('[data-ap-action]') : null;
+    if (!t) return;
+    var accId = t.getAttribute('data-ap-account');
+    var idx = parseInt(t.getAttribute('data-ap-index'), 10) || 0;
+    var decision = t.getAttribute('data-ap-action');
+    send({ type: 'approval_action', accountId: accId, index: idx, decision: decision });
+    t.disabled = true;
+    t.textContent = 'Terkirim…';
+  };
+
+  var bcHost = document.getElementById('broadcastAccounts');
+  if (bcHost) bcHost.onchange = function (ev) {
+    var t = ev.target;
+    if (t && t.getAttribute && t.getAttribute('data-bcast-acc')) {
+      getBcast().sel[t.getAttribute('data-bcast-acc')] = !!t.checked;
+      renderBroadcast();
+    }
+  };
+  var selAll = document.getElementById('broadcastSelectAll');
+  if (selAll) selAll.onchange = function () {
+    var b = getBcast();
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    list.forEach(function (a) { b.sel[a.id] = !!selAll.checked; });
+    renderBroadcast();
+  };
+  var bcSend = document.getElementById('broadcastSendBtn');
+  if (bcSend) bcSend.onclick = function () {
+    var ta = document.getElementById('broadcastText');
+    var msgEl = document.getElementById('broadcastMsg');
+    var text = ta ? ta.value.trim() : '';
+    var ids = selIds();
+    if (!text) { if (msgEl) msgEl.textContent = 'Tulis pesan dulu sebelum mengirim.'; return; }
+    if (!ids.length) { if (msgEl) msgEl.textContent = 'Pilih minimal satu akun tujuan.'; return; }
+    var b = getBcast();
+    var bid = 'b' + Date.now();
+    b.activeId = bid; b.targetIds = ids; b.progress = {}; b.replies = []; b.sending = true;
+    send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids });
+    if (msgEl) msgEl.textContent = 'Mengirim ke ' + ids.length + ' akun…';
+    renderBroadcastResults();
+    setTimeout(function () {
+      if (getBcast().activeId === bid && getBcast().sending) {
+        getBcast().sending = false;
+        renderBroadcastResults();
+      }
+    }, 20000);
+  };
 
   send({ type: 'ready' });
+  send({ type: 'get_pending_approvals' });
 </script>
 </body>
 </html>
