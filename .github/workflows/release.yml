@@ -39,6 +39,11 @@ jobs:
           echo "sdkmanager=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+      - name: Unit test Android
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest
       - name: Configure release signing (hanya bila secret tersedia)
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         working-directory: android
@@ -67,10 +72,12 @@ jobs:
         working-directory: android
         run: |
           mkdir -p dist
+          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | grep -oE '[0-9]+' | head -1)
+          echo "versionCode=$VERSION_CODE"
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk dist/muse-multi-akun-android.apk
+            cp app/build/outputs/apk/release/app-release.apk "dist/muse-multi-akun-android-vc${VERSION_CODE}.apk"
           else
-            cp app/build/outputs/apk/debug/app-debug.apk dist/muse-multi-akun-android-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/muse-multi-akun-android-debug-vc${VERSION_CODE}.apk"
           fi
           ls -lh dist
       - uses: actions/upload-artifact@v4
