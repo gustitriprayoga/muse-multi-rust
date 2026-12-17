@@ -4808,4 +4808,16 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         assert_eq!(r2["status"], "blocked", "{raw}");
         assert!(r2["detail"].as_str().unwrap().contains("tidak lagi terpasang"), "{raw}");
     }
+
+    #[test]
+    fn dashboard_handles_approval_result_and_broadcast_done() {
+        let html = include_str!("dashboard.html");
+        assert!(html.contains("window.onApprovalActionResult = function"), "listener approval_action_result hilang");
+        assert!(html.contains("window.onBroadcastDone = function"), "listener broadcast_done hilang");
+        assert!(html.contains("type: 'approval_action'"), "aksi approval tidak dikirim");
+        assert!(html.contains("requestId: reqId"), "requestId tidak dikirim ke backend");
+        assert!(html.contains("apRestoreButton(btn)"), "tombol tidak dipulihkan saat gagal");
+        assert!(html.contains("approvalCenterMsg"), "pesan gagal approval tidak ada");
+        assert!(html.contains("b.sending = false"), "progres broadcast tidak ditutup");
+    }
 }
