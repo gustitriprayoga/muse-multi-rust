@@ -82,6 +82,15 @@
   .meta{flex:1;min-width:0}
   .name{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .email{font-size:9.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+  .approval-mini{display:inline-flex;align-items:center;gap:4px;margin-top:3px;font-size:8px;font-weight:800;letter-spacing:.02em;padding:1px 6px;border-radius:999px;border:1px solid transparent;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .approval-mini i{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+  .approval-mini.st-off{background:#232F49;color:#9AA7C0;border-color:rgba(148,163,184,.18)}
+  .approval-mini.st-idle{background:rgba(56,189,248,.12);color:#7DD3FC;border-color:rgba(56,189,248,.25)}
+  .approval-mini.st-pending{background:rgba(251,191,36,.14);color:#FCD34D;border-color:rgba(251,191,36,.3)}
+  .approval-mini.st-pending i{animation:blink 1s ease-in-out infinite}
+  .approval-mini.st-acted{background:rgba(52,211,153,.15);color:#6EE7B7;border-color:rgba(52,211,153,.32)}
+  .approval-mini.st-blocked{background:rgba(251,113,133,.15);color:#FDA4AF;border-color:rgba(251,113,133,.32)}
+  @keyframes blink{50%{opacity:.35}}
   .badge{font-size:8px;background:linear-gradient(135deg,#38BDF8,#2563EB);color:#fff;padding:2px 7px;border-radius:999px;font-weight:800;flex:none;letter-spacing:.05em;box-shadow:0 4px 10px rgba(37,99,235,.35)}
   .icon{background:none;border:none;color:var(--muted);cursor:pointer;font-size:12px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:7px;flex:none;transition:background .12s ease,color .12s ease}
   .icon:hover{color:#fff;background:#33415F}.icon.danger:hover{background:rgba(251,113,133,.22);color:#FDA4AF}
@@ -207,6 +216,44 @@
     return 'Memeriksa status…';
   }
 
+  function approvalInfo(a, s) {
+    var hasField = typeof a.approval_status === 'string' && a.approval_status !== '';
+    var effective = (typeof a.auto_approve_effective === 'boolean')
+      ? a.auto_approve_effective
+      : !!(s && s.auto_approve);
+    var st = hasField ? a.approval_status : (effective ? 'idle' : 'off');
+    var map = {
+      off: { label: 'Off', cls: 'off' },
+      idle: { label: 'Aktif', cls: 'idle' },
+      pending: { label: 'Menunggu', cls: 'pending' },
+      acted: { label: 'Berjalan', cls: 'acted' },
+      blocked: { label: 'Ditahan', cls: 'blocked' }
+    };
+    var m = map[st] || map.idle;
+    var lastAt = (typeof a.approval_last_at === 'number' && a.approval_last_at > 0)
+      ? a.approval_last_at : (a.last_auto_approve_at || 0);
+    var lastAction = a.approval_last_action || a.last_auto_approve_action || '';
+    var pend = (typeof a.approval_pending_count === 'number') ? a.approval_pending_count : 0;
+    return { label: m.label, cls: m.cls, lastAt: lastAt, lastAction: lastAction, pending: pend };
+  }
+  function approvalMiniHtml(a, s) {
+    var inf = approvalInfo(a, s);
+    var badge = inf.label + (inf.cls === 'pending' && inf.pending > 0 ? ' \u00b7 ' + inf.pending : '');
+    var tip = 'Auto approve: ' + inf.label;
+    if (inf.lastAt) {
+      try {
+        tip += ' \u2022 approve terakhir ' + new Date(inf.lastAt * 1000).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+      } catch (e) {}
+    }
+    if (inf.lastAction) tip += ' \u2022 ' + inf.lastAction;
+    return '<span class="approval-mini st-' + inf.cls + '" title="' + escAttr(tip) + '"><i></i>' + escText(badge) + '</span>';
+  }
+  function escText(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function escAttr(s) { return escText(s); }
   window.render = function (s) {
     state = s;
     var loggedIn = state.accounts.filter(function (a) { return a.status === 'login'; }).length;
@@ -250,7 +297,7 @@
       var initial = (a.name || a.email || '?').trim().charAt(0).toUpperCase() || '?';
       el.innerHTML =
         '<div class="dot"><span class="initial"></span><span class="statusdot"></span></div>' +
-        '<div class="meta"><div class="name"></div><div class="email"></div></div>' +
+        '<div class="meta"><div class="name"></div><div class="email"></div><div class="approval-slot"></div></div>' +
         (isActive ? '<span class="badge">AKTIF</span>' : '') +
         '<button class="icon" title="Ganti nama manual">&#9998;</button>' +
         '<button class="icon danger" title="Hapus akun">' +
@@ -266,6 +313,8 @@
         sub += ' \u2022 sisa ' + Math.round(100 - a.usage_used_percent) + '%';
       }
       el.querySelector('.email').textContent = sub;
+      var slot = el.querySelector('.approval-slot');
+      if (slot) slot.innerHTML = approvalMiniHtml(a, state);
       el.onclick = function () { confirmDelete = null; send({ type: 'switch', id: a.id }); };
       var btns = el.querySelectorAll('.icon');
       btns[0].onclick = function (e) {
