@@ -127,7 +127,16 @@
   /* approval center */
   .ap-group{border:1px solid var(--border-separator);border-radius:12px;padding:11px 12px;background:var(--bg-bg-primary);margin-bottom:8px}
   .ap-group:last-child{margin-bottom:0}
-  .ap-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800;color:var(--text)}
+  .ap-group-head{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:2px 0;
+    border:0;background:transparent;text-align:left;font-family:inherit;font-size:12px;font-weight:800;color:var(--text);
+    cursor:pointer;border-radius:8px;
+  }
+  .ap-account-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+  .ap-head-right{display:flex;align-items:center;gap:8px;flex:none}
+  .ap-switch{font-size:10.5px;font-weight:800;color:var(--blue-ink);white-space:nowrap}
+  .ap-group-head:hover .ap-account-name,.ap-group-head:hover .ap-switch{color:#1E40AF;text-decoration:underline;text-underline-offset:2px}
+  .ap-group-head:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
   .ap-count{font-size:10px;font-weight:800;color:var(--amber-ink);background:#FEF3C7;border:1px solid #FDE68A;border-radius:999px;padding:2px 8px;white-space:nowrap}
   .ap-item{display:flex;align-items:center;gap:10px;margin-top:9px;padding-top:9px;border-top:1px solid var(--border-separator)}
   .ap-item-text{flex:1;min-width:0}
@@ -714,9 +723,15 @@
     groups.forEach(function (g) {
       var aid = approvalCenterKey(g) || '';
       var items = Array.isArray(g.items) ? g.items : [];
+      var name = accountName(aid);
+      var count = g.count || items.length;
       html += '<div class="ap-group">' +
-        '<div class="ap-group-head"><span>' + esc(accountName(aid)) + '</span>' +
-        '<span class="ap-count">' + (g.count || items.length) + ' pending</span></div>';
+        '<button type="button" class="ap-group-head" data-ap-switch="' + esc(aid) + '"' +
+        (aid ? '' : ' disabled') +
+        ' aria-label="Buka akun ' + esc(name) + ', ' + esc(count) + ' approval pending">' +
+        '<span class="ap-account-name">' + esc(name) + '</span>' +
+        '<span class="ap-head-right"><span class="ap-count">' + esc(count) + ' pending</span>' +
+        '<span class="ap-switch">Buka akun \u2192</span></span></button>';
       items.forEach(function (it, idx) {
         var title = (it && (it.title || it.label)) || 'Permintaan tanpa judul';
         var sum = (it && it.summary) || '';
@@ -1210,33 +1225,41 @@
   var apList = document.getElementById('approvalCenterList');
   if (apList) apList.onclick = function (ev) {
     var t = ev.target && ev.target.closest ? ev.target.closest('[data-ap-action]') : null;
-    if (!t || t.disabled) return;
-    var accId = t.getAttribute('data-ap-account') || '';
-    var idx = parseInt(t.getAttribute('data-ap-index'), 10) || 0;
-    var decision = t.getAttribute('data-ap-action');
-    if (decision !== 'approve' && decision !== 'deny') return;
-    if (apFindPendingForItem(accId, idx)) return;
-    if (!t.getAttribute('data-ap-label')) t.setAttribute('data-ap-label', t.textContent);
-    var reqId = 'ap-' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
-    var key = apPendingKey(accId, idx, decision);
-    var entry = { key: key, accountId: accId, index: idx, decision: decision, requestId: reqId, btn: t, siblings: [], timer: null };
-    window.__apPending[key] = entry;
-    t.setAttribute('data-ap-req', reqId);
-    if (t.parentNode) {
-      var sib = t.parentNode.querySelectorAll('[data-ap-action]');
-      for (var i = 0; i < sib.length; i++) {
-        if (sib[i] !== t) { sib[i].disabled = true; entry.siblings.push(sib[i]); }
+    if (t) {
+      if (t.disabled) return;
+      var accId = t.getAttribute('data-ap-account') || '';
+      var idx = parseInt(t.getAttribute('data-ap-index'), 10) || 0;
+      var decision = t.getAttribute('data-ap-action');
+      if (decision !== 'approve' && decision !== 'deny') return;
+      if (apFindPendingForItem(accId, idx)) return;
+      if (!t.getAttribute('data-ap-label')) t.setAttribute('data-ap-label', t.textContent);
+      var reqId = 'ap-' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
+      var key = apPendingKey(accId, idx, decision);
+      var entry = { key: key, accountId: accId, index: idx, decision: decision, requestId: reqId, btn: t, siblings: [], timer: null };
+      window.__apPending[key] = entry;
+      t.setAttribute('data-ap-req', reqId);
+      if (t.parentNode) {
+        var sib = t.parentNode.querySelectorAll('[data-ap-action]');
+        for (var i = 0; i < sib.length; i++) {
+          if (sib[i] !== t) { sib[i].disabled = true; entry.siblings.push(sib[i]); }
+        }
       }
+      t.disabled = true;
+      t.textContent = 'Terkirim\u2026';
+      apSetMsg('Mengirim keputusan ke akun\u2026', '');
+      send({ type: 'approval_action', accountId: accId, index: idx, decision: decision, requestId: reqId });
+      entry.timer = setTimeout(function () {
+        entry.timer = null;
+        if (window.__apPending[key] !== entry) return;
+        apFinishPending(entry, false, 'waktu habis menunggu jawaban (15 detik)');
+      }, AP_PENDING_TIMEOUT_MS);
+      return;
     }
-    t.disabled = true;
-    t.textContent = 'Terkirim\u2026';
-    apSetMsg('Mengirim keputusan ke akun\u2026', '');
-    send({ type: 'approval_action', accountId: accId, index: idx, decision: decision, requestId: reqId });
-    entry.timer = setTimeout(function () {
-      entry.timer = null;
-      if (window.__apPending[key] !== entry) return;
-      apFinishPending(entry, false, 'waktu habis menunggu jawaban (15 detik)');
-    }, AP_PENDING_TIMEOUT_MS);
+    var sw = ev.target && ev.target.closest ? ev.target.closest('[data-ap-switch]') : null;
+    if (!sw || sw.disabled) return;
+    var swId = sw.getAttribute('data-ap-switch');
+    if (!swId) return;
+    send({ type: 'switch', id: swId });
   };
   window.onApprovalActionResult = function (r) {
     if (!r) return;
