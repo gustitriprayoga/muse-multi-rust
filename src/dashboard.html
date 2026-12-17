@@ -144,6 +144,23 @@
   .ap-item-sum{font-size:11px;color:var(--muted);line-height:1.45;margin-top:1px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
   .ap-actions{display:flex;gap:6px;flex:none}
 
+  /* grup chat */
+  .section-sub{font-size:11.5px;color:var(--muted);line-height:1.55;margin-top:5px;max-width:620px}
+  .field-label{display:block;font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
+  .chat-thread{display:flex;flex-direction:column;gap:8px;max-height:230px;overflow-y:auto;padding-right:2px}
+  .chat-bubble{padding:9px 11px;border-radius:12px;font-size:11.5px;line-height:1.5;max-width:100%;word-break:break-word}
+  .chat-out{align-self:flex-end;background:#EAF2FF;border:1px solid #BFDBFE;border-bottom-right-radius:4px;width:92%}
+  .chat-in{align-self:flex-start;background:var(--bg-fill-secondary);border:1px solid var(--border-separator);border-bottom-left-radius:4px;width:96%}
+  .chat-meta{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;letter-spacing:.03em;color:var(--muted);margin-bottom:3px}
+  .chat-out .chat-meta{color:var(--blue-ink)}
+  .chat-text{color:var(--text);white-space:pre-wrap}
+  .chat-sub{font-size:10px;color:var(--muted);margin-top:4px}
+  .chat-fallback{color:var(--muted);font-style:italic}
+  .chat-status-row{display:flex;align-items:center;gap:8px;font-size:11px;padding:6px 9px;border-radius:9px;background:var(--bg-fill-secondary);border:1px solid var(--border-separator)}
+  .chat-status-row .prog-name{font-weight:700;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chat-status-row .prog-detail{max-width:150px}
+  .chat-avatar{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;flex:none}
+
   /* broadcast */
   .broadcast-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px}
   .broadcast-compose textarea{
@@ -273,6 +290,21 @@
   .proxy-line .pip{color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .proxy-line button{padding:5px 10px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:10.5px;font-weight:800;cursor:pointer;flex:none}
   .proxy-line button:hover{border-color:var(--green-ink);color:var(--green-ink);background:#ECFDF5}
+  .proxy-accounts-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px}
+  .proxy-accounts{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .proxy-acc{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border-separator);border-radius:10px;background:var(--bg-fill-secondary);font-size:11.5px}
+  .proxy-acc .pdot{width:8px;height:8px;border-radius:50%;flex:none;background:#94A3B8}
+  .proxy-acc .pdot.ok{background:var(--green)}
+  .proxy-acc .pdot.bad{background:var(--red)}
+  .proxy-acc .pdot.busy{background:var(--orange);animation:blink 1s ease-in-out infinite}
+  .proxy-acc-name{font-weight:700;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+  .proxy-acc-state{font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid var(--border-separator);background:var(--panel);color:var(--muted);white-space:nowrap}
+  .proxy-acc-state.ok{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
+  .proxy-acc-state.bad{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
+  .proxy-acc-state.busy{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
+  .proxy-acc-ip{margin-left:auto;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .proxy-local-note{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.55}
+  .proxy-local-note b{color:var(--text)}
 
   .acc-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px 14px;margin-top:12px;padding-top:11px;border-top:1px solid var(--border-separator);font-size:11.5px}
   .acc-stats .k{color:var(--muted)}
@@ -414,26 +446,29 @@
     <section class="bento-card b12" id="broadcastCard">
       <div class="card-head">
         <div>
-          <div class="eyebrow-sm">Broadcast</div>
-          <h3>Kirim satu pesan ke beberapa akun</h3>
+          <div class="eyebrow-sm">Grup chat</div>
+          <h3>Kirim pesan sebagai user ke chat semua akun</h3>
+          <div class="section-sub">Pesan dikirim satu per satu ke tiap akun, lalu balasan tiap akun ditampilkan di percakapan.</div>
         </div>
         <span class="tag-muted" id="broadcastCount">0 akun dipilih</span>
       </div>
       <div class="broadcast-grid">
         <div class="broadcast-compose">
-          <textarea id="broadcastText" class="rounded-12" rows="4" placeholder="Tulis satu pesan untuk akun terpilih…"></textarea>
+          <label class="field-label" for="broadcastText">Pesan kamu (user)</label>
+          <textarea id="broadcastText" class="rounded-12" rows="4" placeholder="Tulis pesan sebagai user untuk dikirim ke chat tiap akun…"></textarea>
+          <div class="side-title" style="margin-top:12px">Kirim ke akun</div>
           <div class="broadcast-accounts" id="broadcastAccounts"></div>
           <div class="broadcast-actions">
             <label class="chk-all"><input type="checkbox" id="broadcastSelectAll" checked> <span>Pilih semua</span></label>
-            <button type="button" id="broadcastSendBtn" class="btn-primary">Kirim ke akun terpilih</button>
+            <button type="button" id="broadcastSendBtn" class="btn-primary">Kirim ke semua akun</button>
           </div>
-          <div class="hint-small" id="broadcastMsg"></div>
+          <div class="hint-small" id="broadcastMsg" role="status" aria-live="polite"></div>
         </div>
         <div class="broadcast-side">
-          <div class="side-title">Progres</div>
-          <div id="broadcastProgress" class="progress-list"><div class="empty-state">Belum ada broadcast.</div></div>
-          <div class="side-title" style="margin-top:12px">Balasan masuk</div>
-          <div id="broadcastReplies" class="reply-list"><div class="empty-state">Belum ada balasan.</div></div>
+          <div class="side-title">Percakapan grup</div>
+          <div id="broadcastProgress" class="chat-thread"><div class="empty-state">Belum ada pesan terkirim.</div></div>
+          <div class="side-title" style="margin-top:12px">Balasan akun</div>
+          <div id="broadcastReplies" class="chat-thread chat-replies"><div class="empty-state">Belum ada balasan.</div></div>
         </div>
       </div>
     </section>
@@ -459,9 +494,18 @@
           <input id="pxPassword" placeholder="Password SSH (disimpan lokal, kosongkan bila tetap)" type="password" style="grid-column:span 2">
         </div>
         <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
-        <div class="note" style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.5">Password disimpan lokal di accounts.json dan tidak dikirim ke log/UI.</div>
+        <div class="proxy-local-note"><b>Lokal saja:</b> konfigurasi proxy (host, port, user, password) hanya disimpan di perangkat ini pada <code>accounts.json</code> lokal. Tidak dikirim ke GitHub/server dan tidak ditampilkan di log atau UI.</div>
       </details>
       <div id="proxyMsg"></div>
+      <div class="proxy-accounts-head">
+        <div class="side-title" style="margin-bottom:0">Koneksi proxy per akun</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="tag-muted" id="proxySummary">–</span>
+          <button type="button" class="mini-btn" id="proxyPanelCheckBtn">&#8635; Cek ulang proxy</button>
+        </div>
+      </div>
+      <div id="proxyAccounts" class="proxy-accounts"><div class="empty-state">Belum ada akun.</div></div>
+      <div class="proxy-local-note">Log di bawah mencatat nama akun dan IP keluar saat pengecekan proxy, jadi mudah dicek akun mana yang sudah terhubung dengan benar.</div>
       <div class="log-wrap">
         <div class="log-head"><i></i><i></i><i></i><span>proxy log</span></div>
         <div id="proxyLog"></div>
@@ -834,25 +878,56 @@
       all.indeterminate = ids.length > 0 && ids.length < list.length;
     }
   }
+  function broadcastReplyText(r) {
+    if (!r) return '';
+    var t = '';
+    if (typeof r.text === 'string') t = r.text;
+    else if (typeof r.replyText === 'string') t = r.replyText;
+    else if (typeof r.reply === 'string') t = r.reply;
+    if (!t && Array.isArray(r.texts)) {
+      t = r.texts.filter(function (x) { return typeof x === 'string' && x.trim(); }).join('\n');
+    }
+    if (!t && Array.isArray(r.messages)) {
+      t = r.messages.map(function (m) {
+        return m && (typeof m === 'string' ? m : (m.text || m.content || ''));
+      }).filter(Boolean).join('\n');
+    }
+    return String(t || '').trim();
+  }
+  function accountColor(id) {
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].color || '#2F80F7';
+    return '#2F80F7';
+  }
   function renderBroadcastResults() {
     var b = getBcast();
     var progHost = document.getElementById('broadcastProgress');
     var replyHost = document.getElementById('broadcastReplies');
+    var ids = b.targetIds.length ? b.targetIds.slice() : Object.keys(b.progress);
+    (b.replies || []).forEach(function (r) {
+      if (r && r.accountId && ids.indexOf(r.accountId) < 0) ids.push(r.accountId);
+    });
     if (progHost) {
-      if (!b.activeId && !Object.keys(b.progress).length) {
-        progHost.innerHTML = '<div class="empty-state">Belum ada broadcast.</div>';
+      var html = '';
+      if (b.text) {
+        html += '<div class="chat-bubble chat-out"><div class="chat-meta">Kamu \u00b7 user</div>' +
+          '<div class="chat-text">' + esc(b.text) + '</div>' +
+          '<div class="chat-sub">' + (b.sending
+            ? 'Mengirim satu per satu ke ' + b.targetIds.length + ' akun\u2026'
+            : 'Dikirim ke ' + b.targetIds.length + ' akun satu per satu') + '</div></div>';
+      }
+      if (!html && !ids.length) {
+        progHost.innerHTML = '<div class="empty-state">Belum ada pesan terkirim.</div>';
       } else {
-        var ids = b.targetIds.length ? b.targetIds : Object.keys(b.progress);
-        var html = '';
         ids.forEach(function (id) {
           var p = b.progress[id];
           var st = p ? p.status : 'queued';
-          var lbl = st === 'sent' ? 'Terkirim' : (st === 'skipped' ? 'Dilewati' : (st === 'failed' ? 'Gagal' : 'Menunggu…'));
-          html += '<div class="prog-row"><span class="prog-name">' + esc(accountName(id)) + '</span>' +
+          var lbl = st === 'sent' ? 'Terkirim' : (st === 'skipped' ? 'Dilewati' : (st === 'failed' ? 'Gagal' : 'Menunggu giliran\u2026'));
+          html += '<div class="chat-status-row"><span class="prog-name">' + esc(accountName(id)) + '</span>' +
             (p && p.detail ? '<span class="prog-detail" title="' + esc(p.detail) + '">' + esc(p.detail) + '</span>' : '') +
             '<span class="st-chip ' + esc(st) + '">' + esc(lbl) + '</span></div>';
         });
-        progHost.innerHTML = html || '<div class="empty-state">Belum ada broadcast.</div>';
+        progHost.innerHTML = html;
       }
     }
     if (replyHost) {
@@ -860,9 +935,17 @@
         replyHost.innerHTML = '<div class="empty-state">Belum ada balasan.</div>';
       } else {
         replyHost.innerHTML = b.replies.map(function (r) {
+          var aid = r.accountId || '';
+          var nm = accountName(aid);
+          var initial = (nm || '?').trim().charAt(0).toUpperCase() || '?';
           var n = (r.messageIds && r.messageIds.length) || 0;
-          return '<div class="prog-row"><span class="prog-name">' + esc(accountName(r.accountId)) + '</span>' +
-            '<span class="st-chip sent">' + n + ' balasan</span></div>';
+          var txt = broadcastReplyText(r);
+          return '<div class="chat-bubble chat-in" data-reply-account="' + esc(aid) + '">' +
+            '<div class="chat-meta"><span class="chat-avatar" style="background:' + esc(accountColor(aid)) + '">' + esc(initial) + '</span>' + esc(nm) + '</div>' +
+            (txt
+              ? '<div class="chat-text">' + esc(txt) + '</div>'
+              : '<div class="chat-text chat-fallback">Balasan terdeteksi (' + n + ' pesan). Buka akun untuk membaca isi balasan.</div>') +
+            '</div>';
         }).join('');
       }
     }
@@ -870,7 +953,8 @@
     if (btn) {
       btn.disabled = !!b.sending;
       btn.classList.toggle('is-busy', !!b.sending);
-      btn.textContent = b.sending ? 'Mengirim…' : 'Kirim ke akun terpilih';
+      var chosen = selIds().length;
+      btn.textContent = b.sending ? 'Mengirim\u2026' : (chosen ? 'Kirim ke ' + chosen + ' akun' : 'Kirim ke semua akun');
       btn.setAttribute('aria-busy', b.sending ? 'true' : 'false');
     }
   }
@@ -895,7 +979,12 @@
   window.onBroadcastReply = function (r) {
     if (!r || !bcastAccepts(r)) return;
     var b = getBcast();
-    b.replies.push({ accountId: r.accountId, messageIds: r.messageIds || [] });
+    b.replies.push({
+      accountId: r.accountId,
+      messageIds: r.messageIds || [],
+      text: broadcastReplyText(r),
+      broadcastId: r.broadcastId || b.activeId || ''
+    });
     renderBroadcastResults();
   };
   window.onBroadcastDone = function (p) {
@@ -922,6 +1011,47 @@
       c.failed > 0 ? 'error' : 'ok');
     renderBroadcastResults();
   };
+
+  function proxyAccountStatus(a, proxyActive) {
+    if (a.proxy_checking) return { cls: 'busy', label: 'Mengecek proxy…', detail: 'Sedang cek IP keluar' };
+    if (a.proxy_ip) {
+      if (proxyActive) {
+        return { cls: 'ok', label: 'Terhubung via proxy',
+          detail: 'IP keluar ' + a.proxy_ip + (a.proxy_checked_at ? ' \u2022 ' + fmtDate(a.proxy_checked_at) : '') };
+      }
+      return { cls: 'idle', label: 'Terverifikasi, tunnel nonaktif',
+        detail: 'IP terakhir ' + a.proxy_ip + (a.proxy_checked_at ? ' \u2022 ' + fmtDate(a.proxy_checked_at) : '') };
+    }
+    if (a.proxy_checked_at) return { cls: 'bad', label: 'Cek proxy gagal', detail: fmtDate(a.proxy_checked_at) };
+    return { cls: 'idle', label: 'Belum dicek', detail: '' };
+  }
+  function renderProxyAccounts(s) {
+    var host = document.getElementById('proxyAccounts');
+    if (!host) return;
+    var list = (s && s.accounts) || [];
+    var proxyActive = !!(s && s.proxy_active);
+    var okCount = 0, failed = 0;
+    var html = '';
+    list.forEach(function (a) {
+      var st = proxyAccountStatus(a, proxyActive);
+      if (st.cls === 'ok') okCount++;
+      if (st.cls === 'bad') failed++;
+      var nm = a.name || a.email || a.id;
+      html += '<div class="proxy-acc" data-proxy-account="' + esc(a.id) + '">' +
+        '<i class="pdot ' + st.cls + '"></i>' +
+        '<span class="proxy-acc-name" title="' + esc(nm) + '">' + esc(nm) + '</span>' +
+        '<span class="proxy-acc-state ' + st.cls + '">' + esc(st.label) + '</span>' +
+        (st.detail ? '<span class="proxy-acc-ip" title="' + esc(st.detail) + '">' + esc(st.detail) + '</span>' : '') +
+        '</div>';
+    });
+    host.innerHTML = html || '<div class="empty-state">Belum ada akun.</div>';
+    var sum = document.getElementById('proxySummary');
+    if (sum) {
+      sum.textContent = list.length
+        ? okCount + '/' + list.length + ' akun terhubung via proxy' + (failed ? ' \u2022 ' + failed + ' gagal' : '')
+        : '0 akun';
+    }
+  }
 
   window.render = function (s) {
     window.__lastState = s;
@@ -1056,6 +1186,7 @@
     }
     renderApprovalCenter();
     renderBroadcast();
+    renderProxyAccounts(s);
   };
 
   document.getElementById('updateBtn').onclick = function () { send({ type: 'update' }); };
@@ -1070,6 +1201,8 @@
       password: document.getElementById('pxPassword').value });
   };
   document.getElementById('checkProxyBtn').onclick = function () { send({ type: 'check_proxy_all' }); };
+  var proxyPanelCheck = document.getElementById('proxyPanelCheckBtn');
+  if (proxyPanelCheck) proxyPanelCheck.onclick = function () { send({ type: 'check_proxy_all' }); };
   document.getElementById('refreshBtn').onclick = function () { send({ type: 'refresh' }); };
   var aaToggleEl = document.getElementById('autoApproveToggle');
   if (aaToggleEl) {
@@ -1303,6 +1436,7 @@
     bcastClearWatchdog();
     var bid = 'b' + Date.now();
     b.activeId = bid; b.lastDoneId = null; b.targetIds = ids.slice(); b.progress = {}; b.replies = [];
+    b.text = text;
     b.sending = true;
     bcastSetMsg('Mengirim ke ' + ids.length + ' akun… 0/' + ids.length + ' akun selesai', '');
     renderBroadcastResults();
