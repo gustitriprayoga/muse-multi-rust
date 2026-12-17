@@ -649,6 +649,9 @@ const DETECTION_JS: &str = r##"
   // publish yang aman, tidak pernah deny, dengan guard sensitif + stuck.
   var AA_ENABLED = __AUTO_APPROVE__;
   var aaTimer = null, aaNextAt = 0, aaLastDropdownAt = 0, aaStuck = {}, aaLastEvent = "";
+  var aaLastActedAt = 0, aaLastStatus = "", aaPendingCount = 0;
+  var AA_APPROVAL_SEL = '[data-testid*="approval" i], [data-hatch-approval], [class*="approval" i], [id*="approval" i]';
+  var AA_PRIMARY_SEL = '[data-hatch-approval-primary-action="true"]';
   var AA_SENSITIVE = /\b(purchase|buy|payment|bayar|checkout|credit card|transfer|delete account|hapus akun)\b/i;
   var AA_SOCIAL = /threads|instagram|facebook|tiktok|youtube|post|story|reel|comment|reply/i;
   var AA_DENY = /^(deny|decline|reject|tolak|batalkan|no\b)/i;
@@ -656,7 +659,8 @@ const DETECTION_JS: &str = r##"
   var AA_EXACT = { "allow": 1, "allow once": 1, "always allow": 1, "post": 1,
     "post to story": 1, "share post": 1, "share reel": 1, "publish": 1 };
   function aaVisible(el) {
-    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return false;
+    if (!el || el.disabled || el.isConnected === false) return false;
+    if (el.getAttribute("aria-disabled") === "true") return false;
     var r = el.getBoundingClientRect();
     return el.offsetParent !== null && r.width > 0 && r.height > 0;
   }
@@ -676,13 +680,14 @@ const DETECTION_JS: &str = r##"
     if (AA_DENY.test(t)) return false;
     return !!AA_EXACT[t.toLowerCase()] || AA_ALLOW_RE.test(t);
   }
-  function aaCard(el) {
-    return (el && el.closest && el.closest(
-      '[data-testid*="approval"], [data-testid*="panel"], [data-testid*="card"]')) ||
-      document.body;
+  // Scope approval HARUS container nyata; document.body tidak pernah dipakai.
+  function aaApprovalScope(el) {
+    if (!el || !el.closest) return null;
+    var c = el.closest(AA_APPROVAL_SEL);
+    if (!c || c === document.body || c === document.documentElement) return null;
+    return c;
   }
-  function aaCardText(el) {
-    var c = aaCard(el);
+  function aaScopeText(c) {
     return ((c && c.innerText) || "").slice(0, 1500);
   }
   function aaResolved(text) {
@@ -695,7 +700,22 @@ const DETECTION_JS: &str = r##"
   function aaSensitive(text) {
     return AA_SENSITIVE.test(text) && !AA_SOCIAL.test(text);
   }
+  function aaSelector(el) {
+    if (!el) return "";
+    var s = el.tagName ? el.tagName.toLowerCase() : "";
+    if (el.id) s += "#" + el.id;
+    var attrs = ["data-testid", "data-hatch-approval-primary-action", "aria-label", "role", "type"];
+    for (var i = 0; i < attrs.length; i++) {
+      var v = el.getAttribute && el.getAttribute(attrs[i]);
+      if (v) s += "[" + attrs[i] + '="' + String(v).slice(0, 40).replace(/"/g, "'") + '"]';
+    }
+    var cls = String(el.className || "").trim().split(/\s+/)[0];
+    if (cls) s += "." + cls.slice(0, 30);
+    return s.slice(0, 160);
+  }
   function aaClick(el) {
+    if (!el || el.isConnected === false) return false;
+    if (document.contains && !document.contains(el)) return false;
     var opts = { bubbles: true, cancelable: true, view: window };
     try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); }
     catch (e) { el.dispatchEvent(new Event("pointerdown", opts)); }
@@ -704,6 +724,7 @@ const DETECTION_JS: &str = r##"
     catch (e) { el.dispatchEvent(new Event("pointerup", opts)); }
     el.dispatchEvent(new MouseEvent("mouseup", opts));
     el.click();
+    return true;
   }
   function aaStuckOk(sig) {
     var now = Date.now();
@@ -713,13 +734,23 @@ const DETECTION_JS: &str = r##"
     aaStuck[sig] = arr;
     return true;
   }
-  function aaReport(kind, label) {
-    var line = kind + ":" + String(label || "").slice(0, 60);
+  function aaReport(kind, label, selector) {
+    var line = kind + ":" + String(label || "").slice(0, 60) + ":" + String(selector || "").slice(0, 120);
     if (line === aaLastEvent) return;
     aaLastEvent = line;
     try {
       window.ipc.postMessage(JSON.stringify({ type: "auto_approve_event",
-        id: ACCOUNT_ID, event: kind, action: String(label || "").slice(0, 80) }));
+        id: ACCOUNT_ID, event: kind, action: String(label || "").slice(0, 80),
+        selector: String(selector || "").slice(0, 160) }));
+    } catch (e) {}
+  }
+  function aaSendStatus(status, count) {
+    var key = status + "|" + count;
+    if (key === aaLastStatus) return;
+    aaLastStatus = key;
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "auto_approve_status",
+        id: ACCOUNT_ID, status: status, pending_count: count }));
     } catch (e) {}
   }
   function aaIsLogin() {
@@ -736,11 +767,66 @@ const DETECTION_JS: &str = r##"
     if (aaTimer) clearTimeout(aaTimer);
     aaTimer = setTimeout(aaTick, Math.max(100, ms));
   }
+  function aaApprovalCards() {
+    var nodes = document.querySelectorAll(
+      '[data-testid*="approval" i], [data-hatch-approval-primary-action="true"]');
+    var found = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (!n || n.isConnected === false) continue;
+      var nr = n.getBoundingClientRect();
+      if (!(nr.width > 0 && nr.height > 0)) continue;
+      var c = aaApprovalScope(n);
+      if (!c && n.matches && n.matches(AA_PRIMARY_SEL)) c = n;
+      if (!c) continue;
+      if (found.indexOf(c) >= 0) continue;
+      var nested = false;
+      for (var j = 0; j < found.length; j++) {
+        if (found[j].contains && found[j].contains(c)) { nested = true; break; }
+      }
+      if (!nested) found.push(c);
+    }
+    var out = [];
+    for (var k = 0; k < found.length; k++) {
+      var card = found[k];
+      var txt = aaScopeText(card);
+      if (aaResolved(txt)) continue;
+      var btns = card.querySelectorAll
+        ? card.querySelectorAll('button, [role="button"], [role="menuitem"]') : [];
+      var hasBtn = (card.tagName === "BUTTON" && aaVisible(card));
+      for (var b = 0; b < btns.length && !hasBtn; b++) {
+        if (aaVisible(btns[b])) hasBtn = true;
+      }
+      if (hasBtn) out.push(card);
+    }
+    return out;
+  }
+  function aaUpdateStatus(cards) {
+    var count = cards.length;
+    aaPendingCount = count;
+    var status = "idle";
+    if (!AA_ENABLED) {
+      status = "off";
+    } else if (count > 0) {
+      var blocked = false;
+      for (var i = 0; i < cards.length; i++) {
+        if (aaSensitive(aaScopeText(cards[i]))) { blocked = true; break; }
+      }
+      status = blocked ? "blocked" : "pending";
+    } else if (aaLastActedAt && Date.now() - aaLastActedAt < 30000) {
+      status = "acted";
+    }
+    aaSendStatus(status, count);
+  }
   function aaAct(el, label) {
-    aaClick(el);
-    aaReport("acted", label);
+    if (!AA_ENABLED) return false;
+    if (!aaClick(el)) return false;
+    aaLastActedAt = Date.now();
+    aaReport("acted", label, aaSelector(el));
     aaNextAt = Date.now() + 3500;
+    aaSendStatus("acted", aaPendingCount);
     aaSchedule(3500);
+    return true;
   }
   function aaTick() {
     aaTimer = null;
@@ -749,72 +835,91 @@ const DETECTION_JS: &str = r##"
     if (now < aaNextAt) { aaSchedule(aaNextAt - now); return; }
     var delay = 3000;
     try {
-      if (/(^|\.)muse\.ai$/.test(location.hostname) && !aaIsLogin()) {
-        // 1. Menu "Always allow" yang sudah terbuka.
-        var menus = document.querySelectorAll('[role="menuitem"]');
-        for (var i = 0; i < menus.length; i++) {
-          var m = menus[i];
-          if (!aaVisible(m)) continue;
-          var mt = aaText(m);
-          if (mt.toLowerCase().indexOf("always allow") < 0) continue;
-          var mc = aaCardText(m);
-          if (aaSensitive(mc) || aaResolved(mc)) continue;
-          if (!aaStuckOk("menu|" + mt.slice(0, 40))) continue;
-          aaAct(m, mt);
-          return;
+      if (/(^|\.)muse\.ai$/.test(location.hostname)) {
+        var cards = aaIsLogin() ? [] : aaApprovalCards();
+        aaUpdateStatus(cards);
+        if (!aaIsLogin()) {
+          // 1. Menu "Always allow" yang sudah terbuka (teks menu eksplisit).
+          var menus = document.querySelectorAll('[role="menuitem"]');
+          for (var i = 0; i < menus.length; i++) {
+            var m = menus[i];
+            if (!aaVisible(m)) continue;
+            var mt = aaText(m);
+            if (mt.toLowerCase().indexOf("always allow") < 0) continue;
+            var menuScope = m.closest('[role="menu"]') || m;
+            if (menuScope === document.body) menuScope = m;
+            var mc = aaScopeText(menuScope);
+            if (aaSensitive(mc) || aaResolved(mc)) continue;
+            if (!aaStuckOk("menu|" + mt.slice(0, 40))) continue;
+            if (aaAct(m, mt)) return;
+          }
+          // 2. Dropdown opsi allow (aria-label eksplisit; maks 1x per 15 detik).
+          var dd = document.querySelectorAll(
+            'button[aria-label*="allow options" i], button[aria-label*="More allow" i]');
+          for (var j = 0; j < dd.length; j++) {
+            var d = dd[j];
+            if (!aaVisible(d) || d.getAttribute("aria-expanded") === "true") continue;
+            var dScope = aaApprovalScope(d) || d;
+            var dc = aaScopeText(dScope) || d.getAttribute("aria-label") || "";
+            if (aaSensitive(dc) || aaResolved(dc)) continue;
+            if (now - aaLastDropdownAt < 15000) continue;
+            if (!aaStuckOk("dd|" + (d.getAttribute("aria-label") || "allow options"))) continue;
+            aaLastDropdownAt = now;
+            if (aaClick(d)) {
+              aaReport("more", "allow options", aaSelector(d));
+              aaNextAt = Date.now() + 600;
+              aaSchedule(600);
+              return;
+            }
+          }
+          // 3. Tombol utama approval (atribut eksplisit data-hatch-approval-*).
+          var primary = document.querySelectorAll(AA_PRIMARY_SEL);
+          for (var p = 0; p < primary.length; p++) {
+            var pel = primary[p];
+            if (!aaVisible(pel)) continue;
+            var praw = aaText(pel);
+            if (!aaIsAllow(praw)) continue;
+            var pScope = aaApprovalScope(pel) || pel;
+            var pct = aaScopeText(pScope);
+            if (aaSensitive(pct) || aaResolved(pct)) continue;
+            if (!aaStuckOk("primary|" + aaNorm(praw))) continue;
+            if (aaAct(pel, aaNorm(praw))) return;
+          }
+          // 4. Fallback HANYA tombol di dalam container approval nyata.
+          var all = document.querySelectorAll("button");
+          for (var b = 0; b < all.length; b++) {
+            var el = all[b];
+            if (el.matches && el.matches(AA_PRIMARY_SEL)) continue;
+            if (!aaVisible(el)) continue;
+            var scope = aaApprovalScope(el);
+            if (!scope) continue;
+            var raw = aaText(el);
+            if (!aaIsAllow(raw)) continue;
+            var ct = aaScopeText(scope);
+            if (aaSensitive(ct) || aaResolved(ct)) continue;
+            var firstLine = ct.split("\n").map(function (s) { return s.trim(); })
+              .filter(Boolean)[0] || "";
+            if (!aaStuckOk(aaNorm(raw) + "|" + firstLine.slice(0, 80))) continue;
+            if (aaAct(el, aaNorm(raw))) return;
+          }
+          // 5. Antrean review di dalam container approval nyata.
+          var queue = document.querySelectorAll("button, [role='button']");
+          for (var r = 0; r < queue.length; r++) {
+            var rb = queue[r];
+            if (!aaVisible(rb)) continue;
+            var rScope = aaApprovalScope(rb);
+            if (!rScope) continue;
+            var rt = aaNorm(aaText(rb));
+            if (!/^(Review|Revisi|Tinjau)$/i.test(rt) && !/^Allow Senja/i.test(rt)) continue;
+            var rc = aaScopeText(rScope);
+            if (aaSensitive(rc) || aaResolved(rc)) continue;
+            var rline = rc.split("\n")[0] || "";
+            if (!aaStuckOk("review|" + rt + "|" + rline.slice(0, 80))) continue;
+            if (aaAct(rb, rt)) return;
+          }
         }
-        // 2. Dropdown opsi allow (maks 1x per 15 detik).
-        var dd = document.querySelectorAll(
-          'button[aria-label*="allow options" i], button[aria-label*="More allow" i]');
-        for (var j = 0; j < dd.length; j++) {
-          var d = dd[j];
-          if (!aaVisible(d) || d.getAttribute("aria-expanded") === "true") continue;
-          var dc = aaCardText(d);
-          if (aaSensitive(dc) || aaResolved(dc)) continue;
-          if (now - aaLastDropdownAt < 15000) continue;
-          if (!aaStuckOk("dd|" + (d.getAttribute("aria-label") || "allow options"))) continue;
-          aaLastDropdownAt = now;
-          aaClick(d);
-          aaReport("more", "allow options");
-          aaNextAt = Date.now() + 600;
-          aaSchedule(600);
-          return;
-        }
-        // 3+4. Tombol utama approval, lalu fallback semua button.
-        var primary = document.querySelectorAll('[data-hatch-approval-primary-action="true"]');
-        var candidates = [];
-        for (var p = 0; p < primary.length; p++) candidates.push(primary[p]);
-        var all = document.querySelectorAll("button");
-        for (var b = 0; b < all.length; b++) {
-          if (candidates.indexOf(all[b]) < 0) candidates.push(all[b]);
-        }
-        for (var q = 0; q < candidates.length; q++) {
-          var el = candidates[q];
-          if (!aaVisible(el)) continue;
-          var raw = aaText(el);
-          if (!aaIsAllow(raw)) continue;
-          var ct = aaCardText(el);
-          if (aaSensitive(ct) || aaResolved(ct)) continue;
-          var firstLine = ct.split("\n").map(function (s) { return s.trim(); })
-            .filter(Boolean)[0] || "";
-          if (!aaStuckOk(aaNorm(raw) + "|" + firstLine.slice(0, 80))) continue;
-          aaAct(el, aaNorm(raw));
-          return;
-        }
-        // 5. Antrean review: Review/Revisi/Tinjau, atau "Allow Senja...".
-        var queue = document.querySelectorAll("button, [role='button']");
-        for (var r = 0; r < queue.length; r++) {
-          var rb = queue[r];
-          if (!aaVisible(rb)) continue;
-          var rt = aaNorm(aaText(rb));
-          if (!/^(Review|Revisi|Tinjau)$/i.test(rt) && !/^Allow Senja/i.test(rt)) continue;
-          var rc = aaCardText(rb);
-          if (aaSensitive(rc) || aaResolved(rc)) continue;
-          var rline = rc.split("\n")[0] || "";
-          if (!aaStuckOk("review|" + rt + "|" + rline.slice(0, 80))) continue;
-          aaAct(rb, rt);
-          return;
-        }
+      } else {
+        aaUpdateStatus([]);
       }
     } catch (e) {}
     aaNextAt = Date.now() + delay;
@@ -826,9 +931,16 @@ const DETECTION_JS: &str = r##"
     AA_ENABLED = next;
     aaNextAt = 0;
     aaLastDropdownAt = 0;
+    aaLastActedAt = 0;
     if (aaTimer) { clearTimeout(aaTimer); aaTimer = null; }
-    aaReport("state", AA_ENABLED ? "on" : "off");
-    if (AA_ENABLED) aaSchedule(800);
+    aaReport("state", AA_ENABLED ? "on" : "off", "");
+    if (!AA_ENABLED) {
+      aaPendingCount = 0;
+      aaSendStatus("off", 0);
+      return;
+    }
+    aaLastStatus = "";
+    aaSchedule(400);
   };
   if (AA_ENABLED) aaSchedule(1500);
 
@@ -886,6 +998,21 @@ struct Account {
     last_auto_approve_at: u64,
     #[serde(default)]
     last_auto_approve_action: String,
+    /// Status auto-approve per akun untuk badge kartu dashboard.
+    #[serde(default)]
+    auto_approve_effective: bool,
+    #[serde(default = "default_approval_status")]
+    approval_status: String,
+    #[serde(default)]
+    approval_last_at: u64,
+    #[serde(default)]
+    approval_last_action: String,
+    #[serde(default)]
+    approval_pending_count: u64,
+}
+
+fn default_approval_status() -> String {
+    "off".into()
 }
 
 fn minus_one() -> f64 {
@@ -916,6 +1043,11 @@ impl Account {
             proxy_checking: false,
             last_auto_approve_at: 0,
             last_auto_approve_action: String::new(),
+            auto_approve_effective: false,
+            approval_status: "off".into(),
+            approval_last_at: 0,
+            approval_last_action: String::new(),
+            approval_pending_count: 0,
         }
     }
 }
@@ -1302,6 +1434,16 @@ fn load_store(dir: &PathBuf) -> Store {
                             format!("Akun {num}")
                         };
                         acc.auto_name = false;
+                    }
+                }
+                let auto_approve = store.auto_approve;
+                for acc in store.accounts.iter_mut() {
+                    acc.auto_approve_effective = auto_approve;
+                    if !auto_approve {
+                        acc.approval_status = "off".into();
+                        acc.approval_pending_count = 0;
+                    } else if acc.approval_status.is_empty() || acc.approval_status == "off" {
+                        acc.approval_status = "idle".into();
                     }
                 }
                 if store.proxy_host.trim().is_empty() {
@@ -2036,6 +2178,17 @@ impl App {
                     .unwrap_or(!self.store.auto_approve);
                 if self.store.auto_approve != value {
                     self.store.auto_approve = value;
+                    for acc in self.store.accounts.iter_mut() {
+                        acc.auto_approve_effective = value;
+                        if !value {
+                            acc.approval_status = "off".into();
+                            acc.approval_pending_count = 0;
+                        } else if acc.approval_status.is_empty()
+                            || acc.approval_status == "off"
+                        {
+                            acc.approval_status = "idle".into();
+                        }
+                    }
                     save_store(&self.dir, &self.store);
                     self.apply_auto_approve();
                     self.log_proxy(if value {
@@ -2043,6 +2196,33 @@ impl App {
                     } else {
                         "Auto-approve dimatikan."
                     });
+                    self.push_state();
+                }
+            }
+            Some("auto_approve_status") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let mut status = msg["status"].as_str().unwrap_or("").to_string();
+                let count = msg["pending_count"].as_u64().unwrap_or(0).min(99);
+                if !["off", "idle", "pending", "acted", "blocked"]
+                    .contains(&status.as_str())
+                {
+                    return;
+                }
+                if !self.store.auto_approve {
+                    status = "off".into();
+                }
+                let mut changed = false;
+                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+                    if acc.approval_status != status
+                        || acc.approval_pending_count != count
+                    {
+                        acc.approval_status = status;
+                        acc.approval_pending_count = count;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    save_store(&self.dir, &self.store);
                     self.push_state();
                 }
             }
@@ -2056,13 +2236,26 @@ impl App {
                     .chars()
                     .take(80)
                     .collect::<String>();
+                let selector = msg["selector"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
                 let mut acted = false;
                 if event == "acted" {
+                    let now = now_unix();
                     if let Some(acc) =
                         self.store.accounts.iter_mut().find(|a| a.id == id)
                     {
-                        acc.last_auto_approve_at = now_unix();
+                        acc.last_auto_approve_at = now;
                         acc.last_auto_approve_action = action.clone();
+                        acc.approval_last_at = now;
+                        acc.approval_last_action = action.clone();
+                        if acc.auto_approve_effective {
+                            acc.approval_status = "acted".into();
+                        }
                         acted = true;
                     }
                     if acted {
@@ -2077,7 +2270,9 @@ impl App {
                         .find(|a| a.id == id)
                         .map(|a| a.name.clone())
                         .unwrap_or_else(|| id.clone());
-                    self.log_proxy(&format!("Auto-approve: {label} -> {action}"));
+                    self.log_proxy(&format!(
+                        "Auto-approve: {label} -> {action} [{selector}]"
+                    ));
                     self.push_state();
                 }
             }
