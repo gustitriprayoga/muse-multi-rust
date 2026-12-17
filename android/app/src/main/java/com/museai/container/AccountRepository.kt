@@ -1,0 +1,429 @@
+package com.museai.container
+
+import android.content.Context
+import com.museai.container.ui.AccentPreset
+import com.museai.container.ui.AccountStatus
+import com.museai.container.ui.ChatMessage
+import com.museai.container.ui.DailyActivityPoint
+import com.museai.container.ui.GroupRoutingMode
+import com.museai.container.ui.MessageSender
+import com.museai.container.ui.MuseAccount
+import com.museai.container.ui.MuseUsageQuota
+import com.museai.container.ui.ProxyMode
+import com.museai.container.ui.ProxySettings
+import com.museai.container.ui.ProxyType
+import com.museai.container.ui.WorkspaceGroup
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+class AccountRepository(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadAccounts(): List<MuseAccount> {
+        if (!prefs.contains(KEY_ACCOUNTS)) {
+            val initial = listOf(
+                MuseAccount(
+                    id = "muse_profile_1",
+                    label = "Muse 1",
+                    status = AccountStatus.NEW,
+                    accentId = AccentPreset.TEAL.id,
+                    lastOpenedText = "Belum dibuka"
+                )
+            )
+            saveAccounts(initial)
+            return initial
+        }
+
+        val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val statusName = obj.optString("status", AccountStatus.NEW.name)
+                    val status = AccountStatus.entries.firstOrNull { it.name == statusName }
+                        ?: AccountStatus.NEW
+                    add(
+                        MuseAccount(
+                            id = obj.getString("id"),
+                            label = obj.getString("label"),
+                            status = status,
+                            accentId = obj.optString("accentId", AccentPreset.TEAL.id),
+                            lastOpenedText = obj.optString("lastOpenedText", "Belum dibuka"),
+                            targetUrl = obj.optString("targetUrl", MuseAccount.MUSE_BASE_URL),
+                            openCount = obj.optInt("openCount", 0),
+                            totalSessionSeconds = obj.optLong("totalSessionSeconds", 0L),
+                            lastOpenedEpochMs = obj.optLong("lastOpenedEpochMs", 0L),
+                            detectedName = obj.optString("detectedName", "").takeIf { it.isNotBlank() },
+                            vmState = obj.optString("vmState", "").takeIf { it.isNotBlank() },
+                            vmName = obj.optString("vmName", "").takeIf { it.isNotBlank() },
+                            sessionExpired = obj.optBoolean("sessionExpired", false),
+                            unreadCount = obj.optInt("unreadCount", 0),
+                            pendingApprovalsCount = obj.optInt("pendingApprovalsCount", 0),
+                            scheduledTasks = obj.optJSONArray("scheduledTasks")?.let { arr ->
+                                buildList(arr.length()) {
+                                    for (j in 0 until arr.length()) {
+                                        val item = arr.optString(j, "").trim()
+                                        if (item.isNotEmpty()) add(item)
+                                    }
+                                }
+                            } ?: emptyList(),
+                            usageQuota = obj.optJSONObject("usageQuota")?.let { q ->
+                                MuseUsageQuota(
+                                    planName = q.optString("planName", ""),
+                                    weeklyUsedPercent = if (q.has("weeklyUsedPercent") && !q.isNull("weeklyUsedPercent")) {
+                                        q.optInt("weeklyUsedPercent")
+                                    } else {
+                                        null
+                                    },
+                                    weeklyResetText = q.optString("weeklyResetText", ""),
+                                    additionalUsedPercent = if (q.has("additionalUsedPercent") && !q.isNull("additionalUsedPercent")) {
+                                        q.optInt("additionalUsedPercent")
+                                    } else {
+                                        null
+                                    },
+                                    additionalLeftText = q.optString("additionalLeftText", ""),
+                                    additionalPermanent = q.optBoolean("additionalPermanent", false),
+                                    syncedAtEpochMs = q.optLong("syncedAtEpochMs", 0L),
+                                    syncedAtText = q.optString("syncedAtText", "")
+                                )
+                            }
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveAccounts(accounts: List<MuseAccount>) {
+        val array = JSONArray()
+        accounts.forEach { account ->
+            array.put(
+                JSONObject().apply {
+                    put("id", account.id)
+                    put("label", account.label)
+                    put("status", account.status.name)
+                    put("accentId", account.accentId)
+                    put("lastOpenedText", account.lastOpenedText)
+                    put("targetUrl", account.targetUrl)
+                    put("openCount", account.openCount)
+                    put("totalSessionSeconds", account.totalSessionSeconds)
+                    put("lastOpenedEpochMs", account.lastOpenedEpochMs)
+                    if (!account.detectedName.isNullOrBlank()) {
+                        put("detectedName", account.detectedName)
+                    }
+                    if (!account.vmState.isNullOrBlank()) {
+                        put("vmState", account.vmState)
+                    }
+                    if (!account.vmName.isNullOrBlank()) {
+                        put("vmName", account.vmName)
+                    }
+                    put("sessionExpired", account.sessionExpired)
+                    put("unreadCount", account.unreadCount)
+                    put("pendingApprovalsCount", account.pendingApprovalsCount)
+                    if (account.scheduledTasks.isNotEmpty()) {
+                        put("scheduledTasks", JSONArray(account.scheduledTasks))
+                    }
+                    account.usageQuota?.let { quota ->
+                        put(
+                            "usageQuota",
+                            JSONObject().apply {
+                                put("planName", quota.planName)
+                                if (quota.weeklyUsedPercent != null) {
+                                    put("weeklyUsedPercent", quota.weeklyUsedPercent)
+                                }
+                                put("weeklyResetText", quota.weeklyResetText)
+                                if (quota.additionalUsedPercent != null) {
+                                    put("additionalUsedPercent", quota.additionalUsedPercent)
+                                }
+                                put("additionalLeftText", quota.additionalLeftText)
+                                put("additionalPermanent", quota.additionalPermanent)
+                                put("syncedAtEpochMs", quota.syncedAtEpochMs)
+                                put("syncedAtText", quota.syncedAtText)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
+    }
+
+    fun loadGroups(): List<WorkspaceGroup> {
+        val raw = prefs.getString(KEY_GROUPS, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val modeName = obj.optString("routingMode", GroupRoutingMode.OFF.name)
+                    val mode = GroupRoutingMode.entries.firstOrNull { it.name == modeName }
+                        ?: GroupRoutingMode.OFF
+                    val members = obj.optJSONArray("memberIds")?.let { arr ->
+                        buildList(arr.length()) {
+                            for (j in 0 until arr.length()) {
+                                val id = arr.optString(j, "").trim()
+                                if (id.isNotEmpty()) add(id)
+                            }
+                        }
+                    } ?: emptyList()
+                    add(
+                        WorkspaceGroup(
+                            id = obj.getString("id"),
+                            name = obj.optString("name", "Grup Muse"),
+                            memberIds = members,
+                            routingMode = mode
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveGroups(groups: List<WorkspaceGroup>) {
+        val array = JSONArray()
+        groups.forEach { group ->
+            array.put(
+                JSONObject().apply {
+                    put("id", group.id)
+                    put("name", group.name)
+                    put("memberIds", JSONArray(group.memberIds))
+                    put("routingMode", group.routingMode.name)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_GROUPS, array.toString()).apply()
+    }
+
+    fun newGroupId(): String =
+        "grp_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+
+    fun loadMessages(): List<ChatMessage> {
+        val raw = prefs.getString(KEY_MESSAGES, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val text = obj.optString("text", "")
+                    if (text.isEmpty()) continue
+                    val typeName = obj.optString("senderType", MessageSender.USER.name)
+                    val type = MessageSender.entries.firstOrNull { it.name == typeName }
+                        ?: MessageSender.USER
+                    add(
+                        ChatMessage(
+                            id = obj.optString("id", "msg_$i"),
+                            roomId = obj.optString("roomId", ""),
+                            senderType = type,
+                            senderAccountId = obj.optString("senderAccountId", ""),
+                            text = text,
+                            tsMillis = obj.optLong("tsMillis", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveMessages(messages: List<ChatMessage>) {
+        val array = JSONArray()
+        messages.takeLast(MAX_MESSAGES).forEach { message ->
+            array.put(
+                JSONObject().apply {
+                    put("id", message.id)
+                    put("roomId", message.roomId)
+                    put("senderType", message.senderType.name)
+                    put("senderAccountId", message.senderAccountId)
+                    put("text", message.text)
+                    put("tsMillis", message.tsMillis)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_MESSAGES, array.toString()).apply()
+    }
+
+    fun newMessageId(): String =
+        "msg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+    /**
+     * Proxy level-app (berlaku untuk semua akun sekaligus).
+     * Catatan: password disimpan plaintext karena EncryptedSharedPreferences tidak tersedia.
+     */
+    fun loadProxySettings(): ProxySettings = ProxySettings(
+        enabled = prefs.getBoolean(KEY_PROXY_ENABLED, false),
+        type = runCatching {
+            ProxyType.valueOf(prefs.getString(KEY_PROXY_TYPE, ProxyType.HTTP.name).orEmpty())
+        }.getOrDefault(ProxyType.HTTP),
+        host = prefs.getString(KEY_PROXY_HOST, "").orEmpty(),
+        port = prefs.getString(KEY_PROXY_PORT, "").orEmpty(),
+        username = prefs.getString(KEY_PROXY_USER, "").orEmpty(),
+        password = prefs.getString(KEY_PROXY_PASS, "").orEmpty(),
+        mode = runCatching {
+            ProxyMode.valueOf(prefs.getString(KEY_PROXY_MODE, ProxyMode.AUTO.name).orEmpty())
+        }.getOrDefault(ProxyMode.AUTO)
+    )
+
+    fun saveProxySettings(settings: ProxySettings) {
+        prefs.edit()
+            .putBoolean(KEY_PROXY_ENABLED, settings.enabled)
+            .putString(KEY_PROXY_TYPE, settings.type.name)
+            .putString(KEY_PROXY_HOST, settings.host)
+            .putString(KEY_PROXY_PORT, settings.port)
+            .putString(KEY_PROXY_USER, settings.username)
+            .putString(KEY_PROXY_PASS, settings.password)
+            .putString(KEY_PROXY_MODE, settings.mode.name)
+            .apply()
+    }
+
+    fun loadAutoApproveEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_APPROVE, false)
+
+    fun saveAutoApproveEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_APPROVE, enabled).apply()
+    }
+
+    fun loadAutoApproveLog(): List<AutoApproveLogEntry> {
+        val raw = prefs.getString(KEY_AUTO_APPROVE_LOG, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(AutoApproveLogEntry.fromJson(it)) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun loadKeepAliveEnabled(): Boolean = prefs.getBoolean(KEY_KEEP_ALIVE, true)
+
+    fun saveKeepAliveEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_ALIVE, enabled).apply()
+    }
+
+    fun loadBatteryPromptDone(): Boolean = prefs.getBoolean(KEY_BG_PROMPTED, false)
+
+    fun saveBatteryPromptDone(done: Boolean) {
+        prefs.edit().putBoolean(KEY_BG_PROMPTED, done).apply()
+    }
+
+    fun countActiveAccounts(): Int = loadAccounts().count { it.status == AccountStatus.ACTIVE }
+
+    fun countAutoApproveActionsToday(): Int {
+        val today = Calendar.getInstance()
+        return loadAutoApproveLog().count { entry ->
+            val c = Calendar.getInstance().apply { timeInMillis = entry.tsMillis }
+            c.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+                c.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
+        }
+    }
+
+    fun saveAutoApproveLog(entries: List<AutoApproveLogEntry>) {
+        val arr = JSONArray()
+        entries.takeLast(AutoApprove.MAX_LOG_ENTRIES).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_AUTO_APPROVE_LOG, arr.toString()).apply()
+    }
+
+    fun recordDailyOpen() {
+        val keyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val todayKey = keyFormat.format(Date())
+        val map = loadDailyMap().toMutableMap()
+        map[todayKey] = (map[todayKey] ?: 0) + 1
+
+        // Retain last 14 days only
+        val validKeys = recentDayKeys(14).toSet()
+        val trimmed = JSONObject()
+        map.filterKeys { it in validKeys }.forEach { (k, v) -> trimmed.put(k, v) }
+        prefs.edit().putString(KEY_DAILY_OPENS, trimmed.toString()).apply()
+    }
+
+    fun loadRecentDailyActivity(days: Int = 7): List<DailyActivityPoint> {
+        val map = loadDailyMap()
+        val keyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val labelFormat = SimpleDateFormat("EE", Locale("id", "ID"))
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -(days - 1))
+
+        return buildList(days) {
+            repeat(days) {
+                val date = cal.time
+                val key = keyFormat.format(date)
+                val label = labelFormat.format(date).replace(".", "").take(3)
+                add(DailyActivityPoint(dayLabel = label, count = map[key] ?: 0))
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+    }
+
+    private fun loadDailyMap(): Map<String, Int> {
+        val raw = prefs.getString(KEY_DAILY_OPENS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, obj.optInt(key, 0))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun recentDayKeys(days: Int): List<String> {
+        val keyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -(days - 1))
+        return buildList(days) {
+            repeat(days) {
+                add(keyFormat.format(cal.time))
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+    }
+
+    fun nextSuggestedLabel(accounts: List<MuseAccount>): String {
+        val existing = accounts.map { it.label.trim().lowercase(Locale.ROOT) }.toSet()
+        var index = 1
+        while (existing.contains("muse $index")) {
+            index++
+        }
+        return "Muse $index"
+    }
+
+    fun newProfileId(): String =
+        "muse_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+    fun formatOpenedTimestamp(): String {
+        val formatter = SimpleDateFormat("dd MMM, HH:mm", Locale("id", "ID"))
+        return "Dibuka ${formatter.format(Date())}"
+    }
+
+    fun formatSyncTimestamp(): String {
+        val formatter = SimpleDateFormat("dd MMM, HH:mm", Locale("id", "ID"))
+        return formatter.format(Date())
+    }
+
+    companion object {
+        private const val PREFS_NAME = "muse_multi_accounts"
+        private const val KEY_ACCOUNTS = "accounts_json"
+        private const val KEY_GROUPS = "groups_json"
+        private const val KEY_MESSAGES = "room_messages_json"
+        private const val MAX_MESSAGES = 400
+        private const val KEY_DAILY_OPENS = "daily_opens_json"
+        private const val KEY_PROXY_ENABLED = "proxy_enabled"
+        private const val KEY_PROXY_TYPE = "proxy_type"
+        private const val KEY_PROXY_HOST = "proxy_host"
+        private const val KEY_PROXY_PORT = "proxy_port"
+        private const val KEY_PROXY_USER = "proxy_username"
+        private const val KEY_PROXY_PASS = "proxy_password"
+        private const val KEY_PROXY_MODE = "proxy_mode"
+        private const val KEY_AUTO_APPROVE = "auto_approve_enabled"
+        private const val KEY_AUTO_APPROVE_LOG = "auto_approve_log_json"
+        private const val KEY_KEEP_ALIVE = "keep_alive_enabled"
+        private const val KEY_BG_PROMPTED = "battery_prompt_done"
+    }
+}

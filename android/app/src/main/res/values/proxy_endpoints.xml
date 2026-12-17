@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Kandidat proxy bawaan untuk mode "Otomatis".
+        Format: "REGION|TYPE|host:port" (TYPE = HTTP atau SOCKS).
+        Diurutkan per region: kandidat pertama tiap region diutamakan.
+        Semua entri diverifikasi HIDUP saat build lewat cek exit-IP (api.country.is)
+        DAN uji CONNECT ke auth.muse.ai.
+        Proxy publik gratis bisa mati kapan saja; AutoProxy memindahkan kandidat otomatis.
+    -->
+    <string-array name="proxy_endpoints" translatable="false">
+        <item>US|HTTP|20.98.234.24:8080</item>
+        <item>US|HTTP|85.239.235.128:3128</item>
+        <item>US|HTTP|69.75.140.157:8080</item>
+        <item>US|HTTP|173.205.202.241:8181</item>
+        <item>SG|HTTP|4.144.146.21:80</item>
+        <item>SG|SOCKS|185.190.58.203:1080</item>
+        <item>SG|HTTP|47.84.179.9:3128</item>
+    </string-array>
+</resources>
