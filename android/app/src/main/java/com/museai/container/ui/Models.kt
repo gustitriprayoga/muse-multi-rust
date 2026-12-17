@@ -92,12 +92,12 @@ enum class AccentPreset(
     val label: String,
     val color: Color
 ) {
-    TEAL("mint", "Teal", Color(0xFF2A7566)),
-    YELLOW("amber", "Yellow", Color(0xFFF6B531)),
-    PINK("coral", "Pink", Color(0xFFF4768B)),
-    LAVENDER("lavender", "Violet", Color(0xFF4F49C4)),
-    ORANGE("emerald", "Orange", Color(0xFFF59A5B)),
-    CYAN("cyan", "Sky", Color(0xFF0284C7));
+    TEAL("mint", "Teal", Color(0xFF1D4ED8)),
+    YELLOW("amber", "Yellow", Color(0xFFB45309)),
+    PINK("coral", "Pink", Color(0xFFB91C1C)),
+    LAVENDER("lavender", "Violet", Color(0xFF4338CA)),
+    ORANGE("emerald", "Orange", Color(0xFF047857)),
+    CYAN("cyan", "Sky", Color(0xFF0369A1));
 
     companion object {
         fun fromId(id: String): AccentPreset =
@@ -130,6 +130,7 @@ data class MuseUsageQuota(
     val weeklyResetText: String = "",
     val additionalUsedPercent: Int? = null,
     val additionalLeftText: String = "",
+    val additionalLeftValue: Long? = null,
     val additionalPermanent: Boolean = false,
     val syncedAtEpochMs: Long = 0L,
     val syncedAtText: String = ""

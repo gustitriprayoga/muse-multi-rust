@@ -124,7 +124,7 @@ fun NetworkProxyPage(
         )
 
         BentoCard(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(18.dp),
             containerColor = MuseColors.SurfaceWhite,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -393,7 +393,7 @@ private fun AutomaticProxyCard(
     onUseAuto: () -> Unit
 ) {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = if (isAuto) MuseColors.TealBg else MuseColors.SurfaceWhite,
         modifier = Modifier.fillMaxWidth()
     ) {

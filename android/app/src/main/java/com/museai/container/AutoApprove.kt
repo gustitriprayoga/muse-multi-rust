@@ -53,6 +53,8 @@ object AutoApprove {
 
           function isVisible(el) {
             if (!el || el.disabled) return false;
+            if (el.isConnected === false) return false;
+            if (document.contains && !document.contains(el)) return false;
             var rect = el.getBoundingClientRect();
             return el.offsetParent !== null && rect.width > 0 && rect.height > 0;
           }
@@ -101,8 +103,9 @@ object AutoApprove {
                 if (mt.indexOf("always allow") !== -1) { alwaysItem = menuItems[i]; break; }
               }
               if (alwaysItem) {
-                var ascope = cardScope(alwaysItem) || alwaysItem.closest('[role="menu"]');
-                if (!ascope) { alwaysItem = null; } else {
+                // Hanya menu yang benar-benar berada di dalam kartu approval.
+                var ascope = cardScope(alwaysItem);
+                if (!ascope || ascope.isConnected === false) { alwaysItem = null; } else {
                 var alabel = (alwaysItem.innerText || "").trim().slice(0, 80);
                 alwaysItem.click();
                 window.__museMoreTriedAt = 0;
@@ -185,6 +188,9 @@ object AutoApprove {
                 if (qtxt === 'Review' || qtxt.indexOf('Allow Senja') === 0) { queueBtn = allButtons[q]; break; }
               }
               if (queueBtn) {
+                // Tombol "Review"/"Allow Senja" di luar kartu approval tidak boleh disentuh.
+                var qscope = cardScope(queueBtn);
+                if (!qscope || qscope.isConnected === false) return 'idle';
                 var qsummary = queueBtn.innerText.split('\n')[0].slice(0, 80);
                 queueBtn.click();
                 window.__museMoreTriedAt = 0;

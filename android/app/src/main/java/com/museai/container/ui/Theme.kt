@@ -27,60 +27,61 @@ import androidx.compose.ui.unit.sp
  * Yellow (#F6B531), Pink (#F4768B), Lavender (#AFAAF5), Orange (#F59A5B).
  */
 object MuseColors {
-    val CanvasBg = Color(0xFFFAF4DF)
+    // Palet light bento sesuai muse-design-spec-20261218.md.
+    val CanvasBg = Color(0xFFF3F4F7)
     val SurfaceWhite = Color(0xFFFFFFFF)
-    val SurfaceSand = Color(0xFFEFE7CB)
-    val Ink = Color(0xFF1B1B1F)
+    val SurfaceSand = Color(0xFFF1F3F7)
+    val Ink = Color(0xFF0F172A)
 
-    val TextPrimary = Color(0xFF1B1B1F)
-    val TextSecondary = Color(0xFF46443C)
-    val TextMuted = Color(0xFF5E5A4D)
+    val TextPrimary = Color(0xFF0F172A)
+    val TextSecondary = Color(0xFF4B5A73)
+    val TextMuted = Color(0xFF5B687D)
 
-    val Teal = Color(0xFF2A7566)
-    val TealDeep = Color(0xFF1F5E52)
-    val TealSoft = Color(0xFFBFE3D8)
-    val TealBg = Color(0xFFE6F4EF)
-    val TealInk = Color(0xFF14493F)
+    val Teal = Color(0xFF1D4ED8)
+    val TealDeep = Color(0xFF1E40AF)
+    val TealSoft = Color(0xFFBFDBFE)
+    val TealBg = Color(0xFFEFF6FF)
+    val TealInk = Color(0xFF1D4ED8)
 
-    val Yellow = Color(0xFFF6B531)
-    val YellowSoft = Color(0xFFFFE08A)
-    val YellowBg = Color(0xFFFFF6D4)
-    val YellowInk = Color(0xFF5C3D00)
+    val Yellow = Color(0xFFF59E0B)
+    val YellowSoft = Color(0xFFFDE68A)
+    val YellowBg = Color(0xFFFEF3C7)
+    val YellowInk = Color(0xFF92400E)
 
-    val Pink = Color(0xFFF4768B)
-    val PinkSoft = Color(0xFFFFC9D2)
-    val PinkBg = Color(0xFFFFEDEF)
-    val PinkDeep = Color(0xFFA3203E)
+    val Pink = Color(0xFFEF4444)
+    val PinkSoft = Color(0xFFFCA5A5)
+    val PinkBg = Color(0xFFFEF2F2)
+    val PinkDeep = Color(0xFFB91C1C)
 
-    val Lavender = Color(0xFFAFAAF5)
-    val LavenderSoft = Color(0xFFD5D2FF)
-    val LavenderBg = Color(0xFFEEEDFF)
-    val LavenderDeep = Color(0xFF4F49C4)
+    val Lavender = Color(0xFF6366F1)
+    val LavenderSoft = Color(0xFFA5B4FC)
+    val LavenderBg = Color(0xFFEEF2FF)
+    val LavenderDeep = Color(0xFF4338CA)
 
-    val Orange = Color(0xFFF59A5B)
-    val OrangeSoft = Color(0xFFFFD2AE)
-    val OrangeBg = Color(0xFFFFEBDB)
-    val OrangeInk = Color(0xFF6E3300)
+    val Orange = Color(0xFF10B981)
+    val OrangeSoft = Color(0xFFA7F3D0)
+    val OrangeBg = Color(0xFFD1FAE5)
+    val OrangeInk = Color(0xFF047857)
 
-    val BorderSubtle = Color(0x1F1B1B1F)
-    val BorderStrong = Color(0x381B1B1F)
+    val BorderSubtle = Color(0xFFE2E6EE)
+    val BorderStrong = Color(0xFFCBD5E1)
 
-    // Dark workspace tokens for WebView screen (muse.ai)
-    val ObsidianBg = Color(0xFF060A07)
-    val SurfaceGlass = Color(0xEB1B1B1F)
-    val SurfaceElevated = Color(0xFF141816)
-    val MintPrimary = Color(0xFF7BF1A8)
-    val MintBright = Color(0xFFA3F7BE)
-    val InkOnMint = Color(0xFF06110A)
-    val WorkspaceTextPrimary = Color(0xFFF7F7F5)
-    val WorkspaceTextSecondary = Color(0xFFB7C0B9)
-    val WorkspaceTextMuted = Color(0xFF8A948D)
+    // Overlay workspace gelap untuk halaman muse.ai (bukan tema aplikasi).
+    val ObsidianBg = Color(0xFF0B1220)
+    val SurfaceGlass = Color(0xEB111827)
+    val SurfaceElevated = Color(0xFF111827)
+    val MintPrimary = Color(0xFF34D399)
+    val MintBright = Color(0xFF6EE7B7)
+    val InkOnMint = Color(0xFF052E1B)
+    val WorkspaceTextPrimary = Color(0xFFF8FAFC)
+    val WorkspaceTextSecondary = Color(0xFFCBD5E1)
+    val WorkspaceTextMuted = Color(0xFF94A3B8)
     val WorkspaceBorder = Color(0x33FFFFFF)
 
-    val StatusActive = Teal
-    val StatusNew = Yellow
-    val DangerRed = Color(0xFFE5506A)
-    val DangerInk = Color(0xFF8F1530)
+    val StatusActive = Color(0xFF047857)
+    val StatusNew = Color(0xFFB45309)
+    val DangerRed = Color(0xFFB91C1C)
+    val DangerInk = Color(0xFF7F1D1D)
 }
 
 private val MuseLightColorScheme = lightColorScheme(
@@ -186,7 +187,7 @@ fun MonitorCanvasBackground(
 @Composable
 fun BentoCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = RoundedCornerShape(18.dp),
     containerColor: Color = MuseColors.SurfaceWhite,
     borderColor: Color = MuseColors.BorderSubtle,
     borderWidth: Dp = 1.dp,

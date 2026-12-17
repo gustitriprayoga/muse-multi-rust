@@ -243,7 +243,7 @@ private fun GroupBuilderCard(
     onCreate: () -> Unit
 ) {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -352,7 +352,7 @@ private fun GroupCard(
     onDelete: () -> Unit
 ) {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = if (group.isRelayEnabled) MuseColors.Teal else MuseColors.BorderSubtle,
         borderWidth = if (group.isRelayEnabled) 1.5.dp else 1.dp,
@@ -445,7 +445,7 @@ private fun GroupCard(
                     MemberChip(
                         account = account,
                         selected = selected,
-                        enabled = selected || group.memberIds.size < MAX_GROUP_MEMBERS,
+                        enabled = true,
                         onClick = { onToggleMember(account.id) }
                     )
                 }
@@ -576,7 +576,7 @@ private fun MemberChip(
 @Composable
 private fun GroupEmptyCard() {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -620,7 +620,7 @@ private fun GroupEmptyCard() {
 @Composable
 private fun RelayLogCard(relayLog: List<String>) {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -721,7 +721,7 @@ private fun ChatRoomEntryCard(
                 )
             )
         },
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.Teal,
         borderColor = MuseColors.Ink,
         borderWidth = 1.5.dp,
@@ -772,4 +772,3 @@ private fun ChatRoomEntryCard(
     }
 }
 
-private const val MAX_GROUP_MEMBERS = 3

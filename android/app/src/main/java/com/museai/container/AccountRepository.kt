@@ -24,7 +24,9 @@ import java.util.Locale
 import java.util.UUID
 
 class AccountRepository(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val proxySecrets = ProxySecretStore(appContext)
 
     fun loadAccounts(): List<MuseAccount> {
         if (!prefs.contains(KEY_ACCOUNTS)) {
@@ -90,6 +92,11 @@ class AccountRepository(context: Context) {
                                         null
                                     },
                                     additionalLeftText = q.optString("additionalLeftText", ""),
+                                    additionalLeftValue = if (q.has("additionalLeftValue") && !q.isNull("additionalLeftValue")) {
+                                        q.optLong("additionalLeftValue")
+                                    } else {
+                                        TokenAmount.parse(q.optString("additionalLeftText", ""))
+                                    },
                                     additionalPermanent = q.optBoolean("additionalPermanent", false),
                                     syncedAtEpochMs = q.optLong("syncedAtEpochMs", 0L),
                                     syncedAtText = q.optString("syncedAtText", "")
@@ -169,6 +176,9 @@ class AccountRepository(context: Context) {
                                     put("additionalUsedPercent", quota.additionalUsedPercent)
                                 }
                                 put("additionalLeftText", quota.additionalLeftText)
+                                if (quota.additionalLeftValue != null) {
+                                    put("additionalLeftValue", quota.additionalLeftValue)
+                                }
                                 put("additionalPermanent", quota.additionalPermanent)
                                 put("syncedAtEpochMs", quota.syncedAtEpochMs)
                                 put("syncedAtText", quota.syncedAtText)
@@ -299,32 +309,38 @@ class AccountRepository(context: Context) {
     fun newMessageId(): String =
         "msg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
-    /**
-     * Proxy level-app (berlaku untuk semua akun sekaligus).
-     * Catatan: password disimpan plaintext karena EncryptedSharedPreferences tidak tersedia.
-     */
-    fun loadProxySettings(): ProxySettings = ProxySettings(
-        enabled = prefs.getBoolean(KEY_PROXY_ENABLED, false),
-        type = runCatching {
-            ProxyType.valueOf(prefs.getString(KEY_PROXY_TYPE, ProxyType.HTTP.name).orEmpty())
-        }.getOrDefault(ProxyType.HTTP),
-        host = prefs.getString(KEY_PROXY_HOST, "").orEmpty(),
-        port = prefs.getString(KEY_PROXY_PORT, "").orEmpty(),
-        username = prefs.getString(KEY_PROXY_USER, "").orEmpty(),
-        password = prefs.getString(KEY_PROXY_PASS, "").orEmpty(),
-        mode = runCatching {
-            ProxyMode.valueOf(prefs.getString(KEY_PROXY_MODE, ProxyMode.AUTO.name).orEmpty())
-        }.getOrDefault(ProxyMode.AUTO)
-    )
+    /** Proxy level-app (berlaku untuk semua akun sekaligus). Password dienkripsi Android Keystore. */
+    fun loadProxySettings(): ProxySettings {
+        val storedPassword = proxySecrets.load()
+        val legacy = prefs.getString(KEY_PROXY_PASS, "").orEmpty()
+        if (storedPassword.isEmpty() && legacy.isNotEmpty()) {
+            proxySecrets.save(legacy)
+            prefs.edit().remove(KEY_PROXY_PASS).apply()
+        }
+        return ProxySettings(
+            enabled = prefs.getBoolean(KEY_PROXY_ENABLED, false),
+            type = runCatching {
+                ProxyType.valueOf(prefs.getString(KEY_PROXY_TYPE, ProxyType.HTTP.name).orEmpty())
+            }.getOrDefault(ProxyType.HTTP),
+            host = prefs.getString(KEY_PROXY_HOST, "").orEmpty(),
+            port = prefs.getString(KEY_PROXY_PORT, "").orEmpty(),
+            username = prefs.getString(KEY_PROXY_USER, "").orEmpty(),
+            password = storedPassword.ifEmpty { legacy },
+            mode = runCatching {
+                ProxyMode.valueOf(prefs.getString(KEY_PROXY_MODE, ProxyMode.AUTO.name).orEmpty())
+            }.getOrDefault(ProxyMode.AUTO)
+        )
+    }
 
     fun saveProxySettings(settings: ProxySettings) {
+        proxySecrets.save(settings.password)
         prefs.edit()
             .putBoolean(KEY_PROXY_ENABLED, settings.enabled)
             .putString(KEY_PROXY_TYPE, settings.type.name)
             .putString(KEY_PROXY_HOST, settings.host)
             .putString(KEY_PROXY_PORT, settings.port)
             .putString(KEY_PROXY_USER, settings.username)
-            .putString(KEY_PROXY_PASS, settings.password)
+            .remove(KEY_PROXY_PASS)
             .putString(KEY_PROXY_MODE, settings.mode.name)
             .apply()
     }
@@ -494,6 +510,7 @@ class AccountRepository(context: Context) {
                 weeklyResetText = obj.optString("usageResetText", "").trim(),
                 additionalUsedPercent = if (obj.has("additionalTokensPercent") && !obj.isNull("additionalTokensPercent")) obj.optInt("additionalTokensPercent") else null,
                 additionalLeftText = obj.optString("additionalTokensLeftText", "").trim(),
+                additionalLeftValue = TokenAmount.parse(obj.optString("additionalTokensLeftText", "")),
                 additionalPermanent = false,
                 syncedAtEpochMs = 0L,
                 syncedAtText = ""

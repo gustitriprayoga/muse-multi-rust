@@ -268,7 +268,7 @@ private fun HeroSessionSummaryCard(
     val activePercent = (activeRatio * 100f).toInt()
 
     BentoCard(
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.YellowBg,
         borderColor = MuseColors.YellowSoft,
         borderWidth = 1.dp,
@@ -277,7 +277,7 @@ private fun HeroSessionSummaryCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(18.dp))
         ) {
             Box(
                 modifier = Modifier
@@ -496,7 +496,7 @@ private fun HeroActivityAndDistributionCard(
     val weekTotal = remember(dailyActivity) { dailyActivity.sumOf { it.count } }
 
     BentoCard(
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.Teal,
         borderColor = MuseColors.TealDeep,
         borderWidth = 1.dp,
@@ -918,7 +918,7 @@ private fun AccountOpsSummaryCard(
     val accountsWithTasks = remember(accounts) { accounts.filter { it.scheduledTasks.isNotEmpty() } }
 
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -1072,7 +1072,7 @@ private fun AccountQuotaSummaryCard(
     val syncedAccounts = remember(accounts) { accounts.filter { it.usageQuota != null } }
 
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -1121,6 +1121,30 @@ private fun AccountQuotaSummaryCard(
                     color = MuseColors.TextSecondary
                 )
             } else {
+                val tokenValues = syncedAccounts.mapNotNull { it.usageQuota?.additionalLeftValue }
+                val totalTokens: Long? = if (tokenValues.isEmpty()) null else tokenValues.sum()
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MuseColors.LavenderBg
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "TOTAL TOKEN TAMBAHAN (SEMUA AKUN)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                            color = MuseColors.LavenderDeep
+                        )
+                        Text(
+                            text = totalTokens?.let { "${com.museai.container.TokenAmount.format(it)} tokens" } ?: "Belum terbaca",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (totalTokens != null) MuseColors.LavenderDeep else MuseColors.TextMuted
+                        )
+                    }
+                }
                 syncedAccounts.forEach { account ->
                     val quota = account.usageQuota ?: return@forEach
                     Surface(
@@ -1188,7 +1212,7 @@ private fun KeepAliveCard(
     onToggle: (Boolean) -> Unit
 ) {
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,
@@ -1246,7 +1270,7 @@ private fun AutoApproveCard(
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale("id", "ID")) }
 
     BentoCard(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = MuseColors.BorderSubtle,
         borderWidth = 1.dp,

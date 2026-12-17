@@ -61,6 +61,7 @@ import com.museai.container.ui.ProxySettings
 import com.museai.container.ui.RegionInfo
 import com.museai.container.ui.WebViewWorkspaceScreen
 import com.museai.container.ui.WorkspaceGroup
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -193,6 +194,12 @@ class MainActivity : ComponentActivity() {
 
     // Bug 1 & 3: status kesiapan nyata per akun + region terukur per akun.
     private var roomSendStatus by mutableStateOf<Map<String, AccountSendStatus>>(emptyMap())
+    private val activeBroadcastRooms = mutableSetOf<String>()
+    private val roomReplyCounts = mutableMapOf<String, MutableMap<String, Int>>()
+    private lateinit var updateChecker: UpdateChecker
+    private var updateStatus by mutableStateOf("")
+    private var updateApkReady by mutableStateOf(false)
+    private var pendingUpdateApk: File? = null
     private var accountRegions by mutableStateOf<Map<String, RegionInfo>>(emptyMap())
     private val regionApplied = mutableSetOf<String>()
 
@@ -220,6 +227,8 @@ class MainActivity : ComponentActivity() {
 
         accountRepository = AccountRepository(this)
         telemetryCollector = TelemetryCollector(this)
+        updateChecker = UpdateChecker(this)
+        checkForUpdates(force = false)
         accounts = accountRepository.loadAccounts()
         groups = accountRepository.loadGroups()
         roomMessages = accountRepository.loadMessages().map { it.copy(text = cleanDisplayText(it.text)) }
@@ -342,12 +351,18 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onApprovalAction = { target, index, allow ->
-                            webViewManager.approvalAction(target.id, index, allow)
-                            Toast.makeText(
-                                this,
-                                if (allow) "Approval disetujui." else "Approval ditolak.",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            webViewManager.approvalAction(target.id, index, allow) { ok, detail ->
+                                val verb = if (allow) "disetujui" else "ditolak"
+                                val text = if (ok) {
+                                    "Approval $verb untuk ${accountLabel(target.id)}."
+                                } else {
+                                    "Approval gagal: ${plainReason(detail)}"
+                                }
+                                Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+                                if (ok) {
+                                    webViewManager.syncSettingsNow(target.id, force = false)
+                                }
+                            }
                         },
                         onSyncQuota = { target ->
                             webViewManager.syncQuotaNow(target.id)
@@ -358,7 +373,11 @@ class MainActivity : ComponentActivity() {
                         onImportSession = { target ->
                             pendingSessionAccountId = target.id
                             importSessionLauncher.launch(arrayOf("application/octet-stream", "application/json", "text/plain"))
-                        }
+                        },
+                        updateStatus = updateStatus,
+                        updateReady = updateApkReady,
+                        onCheckUpdate = { checkForUpdates(force = true) },
+                        onInstallUpdate = { installPendingUpdate() }
                     )
 
                     if (showAddSheet) {
@@ -484,8 +503,8 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun configureSystemBars(isHome: Boolean) {
         if (isHome) {
-            window.statusBarColor = 0xFF2A7566.toInt()
-            window.navigationBarColor = 0xFFFAF4DF.toInt()
+            window.statusBarColor = 0xFF1D4ED8.toInt()
+            window.navigationBarColor = 0xFFF3F4F7.toInt()
             WindowCompat.getInsetsController(window, window.decorView).apply {
                 isAppearanceLightStatusBars = false
                 isAppearanceLightNavigationBars = true
@@ -499,6 +518,34 @@ class MainActivity : ComponentActivity() {
                 isAppearanceLightNavigationBars = false
             }
         }
+    }
+
+    private fun checkForUpdates(force: Boolean) {
+        if (!::updateChecker.isInitialized) return
+        updateChecker.check(force) { state ->
+            updateStatus = state.message
+            updateApkReady = state.apkFile != null
+            pendingUpdateApk = state.apkFile
+        }
+    }
+
+    private fun installPendingUpdate() {
+        val apk = pendingUpdateApk ?: return
+        if (!apk.exists()) {
+            updateStatus = "File update tidak ditemukan, cek ulang."
+            updateApkReady = false
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            updateStatus = "Izinkan pemasangan dari aplikasi ini, lalu tekan Pasang Update lagi."
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+        updateChecker.install(apk)
     }
 
     private fun returnToHome() {
@@ -1076,6 +1123,14 @@ class MainActivity : ComponentActivity() {
 
         roomsForAccount(accountId).let { memberRooms ->
             if (memberRooms.isNotEmpty()) {
+                memberRooms.forEach { roomId ->
+                    val counts = roomReplyCounts.getOrPut(roomId) { mutableMapOf() }
+                    counts[accountId] = (counts[accountId] ?: 0) + 1
+                    if (roomId !in activeBroadcastRooms) {
+                        val summary = counts.entries.joinToString(" · ") { (id, n) -> "${accountLabel(id)}: $n balasan" }
+                        setRoomNotice(roomId, "Balasan per akun — $summary")
+                    }
+                }
                 appendRoomMessages(
                     memberRooms.map { roomId ->
                         ChatMessage(
@@ -1102,9 +1157,16 @@ class MainActivity : ComponentActivity() {
     private fun sendRoomMessage(roomId: String, recipientId: String?, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        // Klik ganda / retry cepat tidak boleh mengirim dua kali untuk room yang sama.
+        if (!activeBroadcastRooms.add(roomId)) return
+        val broadcastId = "bc-" + roomId + "-" + System.currentTimeMillis()
         val memberIds = roomMemberIds(roomId)
-        if (memberIds.isEmpty()) return
+        if (memberIds.isEmpty()) {
+            activeBroadcastRooms.remove(roomId)
+            return
+        }
         val targetIds = if (recipientId != null && recipientId in memberIds) listOf(recipientId) else memberIds
+        roomReplyCounts[roomId] = mutableMapOf()
 
         // Jangan diam kalau target belum warm: beri tahu langsung di layar room.
         val notWarm = targetIds.filter { it !in warmAccountIds }
@@ -1148,7 +1210,7 @@ class MainActivity : ComponentActivity() {
             delay(700L) // beri waktu reload/probe pertama
             targetIds.forEachIndexed { index, targetId ->
                 if (index > 0) delay(450L)
-                webViewManager.injectMessage(targetId, clean) { ok, detail ->
+                webViewManager.injectMessage(targetId, clean, broadcastId) { ok, detail ->
                     outcomes[targetId] = if (ok) "ok" else detail
                     val role = when {
                         ok -> "send-ok"
@@ -1183,6 +1245,7 @@ class MainActivity : ComponentActivity() {
                         // Satu baris per akun di feed (bukan hanya ringkasan / panel Tune).
                         setRoomNotice(roomId, (listOf(header) + perAccount).joinToString("\n"))
                         appendRelayLog("$header — ${perAccount.joinToString("; ")}")
+                        activeBroadcastRooms.remove(roomId)
                     }
                 }
             }

@@ -127,6 +127,10 @@ fun AccountSwitcherScreen(
     onExportAccounts: () -> Unit = {},
     onImportAccounts: () -> Unit = {},
     onImportSession: (MuseAccount) -> Unit = {},
+    updateStatus: String = "",
+    updateReady: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var renamingAccount by remember { mutableStateOf<MuseAccount?>(null) }
@@ -169,7 +173,11 @@ fun AccountSwitcherScreen(
                         onSyncQuota = onSyncQuota,
                         onExportAccounts = onExportAccounts,
                         onImportAccounts = onImportAccounts,
-                        onImportSession = onImportSession
+                        onImportSession = onImportSession,
+                        updateStatus = updateStatus,
+                        updateReady = updateReady,
+                        onCheckUpdate = onCheckUpdate,
+                        onInstallUpdate = onInstallUpdate
                     )
 
                     HomeTab.MONITOR -> MonitorPage(
@@ -365,7 +373,11 @@ private fun AccountsPage(
     onSyncQuota: (MuseAccount) -> Unit,
     onExportAccounts: () -> Unit,
     onImportAccounts: () -> Unit,
-    onImportSession: (MuseAccount) -> Unit
+    onImportSession: (MuseAccount) -> Unit,
+    updateStatus: String,
+    updateReady: Boolean,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit
 ) {
     val activeCount = remember(accounts) { accounts.count { it.status == AccountStatus.ACTIVE } }
     val newCount = remember(accounts) { accounts.count { it.status == AccountStatus.NEW } }
@@ -398,6 +410,19 @@ private fun AccountsPage(
                 subtitle = "Multi-Profile Container • muse.ai",
                 telemetry = telemetry,
                 onRefresh = onRefreshTelemetry
+            )
+        }
+
+        item(key = "approval_center_global", contentType = "approval_center") {
+            GlobalApprovalCenterCard(accounts = accounts, onApprovalAction = onApprovalAction)
+        }
+
+        item(key = "update_section", contentType = "update_section") {
+            UpdateCheckCard(
+                status = updateStatus,
+                ready = updateReady,
+                onCheckUpdate = onCheckUpdate,
+                onInstallUpdate = onInstallUpdate
             )
         }
 
@@ -479,6 +504,175 @@ private fun AccountsPage(
 }
 
 @Composable
+private fun GlobalApprovalCenterCard(
+    accounts: List<MuseAccount>,
+    onApprovalAction: (MuseAccount, Int, Boolean) -> Unit
+) {
+    var feedback by remember { mutableStateOf("") }
+    var sent by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val groups = remember(accounts) { accounts.filter { it.pendingApprovals.isNotEmpty() } }
+    val total = remember(accounts) { accounts.sumOf { it.pendingApprovals.size } }
+
+    BentoCard(
+        shape = RoundedCornerShape(18.dp),
+        containerColor = MuseColors.SurfaceWhite,
+        borderColor = MuseColors.BorderSubtle,
+        borderWidth = 1.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "PUSAT PERSETUJUAN",
+                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp),
+                        color = MuseColors.TealInk
+                    )
+                    Text(
+                        text = "Pending lintas akun",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MuseColors.Ink
+                    )
+                }
+                Surface(shape = CircleShape, color = MuseColors.YellowBg) {
+                    Text(
+                        text = "$total pending",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MuseColors.YellowInk,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (groups.isEmpty()) {
+                Text(
+                    text = "Tidak ada permintaan yang menunggu persetujuan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MuseColors.TextMuted
+                )
+            } else {
+                groups.forEach { account ->
+                    Text(
+                        text = "${account.detectedName?.takeIf { it.isNotBlank() } ?: account.label} · ${account.pendingApprovals.size} pending",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MuseColors.Ink
+                    )
+                    account.pendingApprovals.take(4).forEach { item ->
+                        val key = "${account.id}|${item.index}"
+                        val queued = key in sent
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MuseColors.CanvasBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MuseColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (item.summary.isNotBlank()) {
+                                    Text(
+                                        text = item.summary,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                        color = MuseColors.TextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        enabled = !queued,
+                                        onClick = {
+                                            sent = sent + key
+                                            feedback = "Setujui dikirim: ${account.label}."
+                                            onApprovalAction(account, item.index, true)
+                                        }
+                                    ) {
+                                        Text(if (queued) "Terkirim…" else "Setujui", color = MuseColors.TealInk)
+                                    }
+                                    TextButton(
+                                        enabled = !queued,
+                                        onClick = {
+                                            sent = sent + key
+                                            feedback = "Tolak dikirim: ${account.label}."
+                                            onApprovalAction(account, item.index, false)
+                                        }
+                                    ) {
+                                        Text(if (queued) "Terkirim…" else "Tolak", color = MuseColors.DangerRed)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (feedback.isNotBlank()) {
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MuseColors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCheckCard(
+    status: String,
+    ready: Boolean,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit
+) {
+    BentoCard(
+        shape = RoundedCornerShape(18.dp),
+        containerColor = MuseColors.SurfaceWhite,
+        borderColor = MuseColors.BorderSubtle,
+        borderWidth = 1.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Update APK",
+                style = MaterialTheme.typography.titleMedium,
+                color = MuseColors.Ink
+            )
+            Text(
+                text = status.ifBlank { "Cek rilis maksimal sekali per hari, atau tekan Cek Update." },
+                style = MaterialTheme.typography.bodySmall,
+                color = MuseColors.TextSecondary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DataToolButton("Cek Update", onCheckUpdate, Modifier.weight(1f))
+                if (ready) {
+                    DataToolButton("Pasang Update", onInstallUpdate, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MobileFloatingNavDock(
     selectedTab: HomeTab,
     accountsCount: Int,
@@ -541,7 +735,7 @@ private fun MobileNavDockItem(
     Box(
         modifier = modifier
             .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(if (selected) MuseColors.CanvasBg else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -654,14 +848,14 @@ internal fun MonitorHeaderBlock(
         }
 
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MuseColors.Teal,
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(18.dp))
             ) {
                 Box(
                     modifier = Modifier
@@ -875,7 +1069,7 @@ private fun AccountProfileCard(
 
     BentoCard(
         onClick = onOpen,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MuseColors.SurfaceWhite,
         borderColor = if (isWarmInRam) account.accentColor else MuseColors.BorderSubtle,
         borderWidth = if (isWarmInRam) 1.5.dp else 1.dp,

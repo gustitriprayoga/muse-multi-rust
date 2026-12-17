@@ -49,6 +49,7 @@ class MuseWebViewManager {
     private val mentionQueryCallbacks = mutableMapOf<String, (Boolean, String) -> Unit>()
     private val regionCallbacks = mutableMapOf<String, (RegionInfo) -> Unit>()
     private val regionScriptHandlers = mutableMapOf<String, ScriptHandler>()
+    private val sentBroadcastAccounts = mutableMapOf<String, MutableSet<String>>()
 
     var autoApproveEnabled: Boolean = false
         private set
@@ -88,12 +89,25 @@ class MuseWebViewManager {
         }
     }
 
-    fun approvalAction(accountId: String, index: Int, allow: Boolean) {
-        val webView = cachedWebViews[accountId] ?: return
+    fun approvalAction(
+        accountId: String,
+        index: Int,
+        allow: Boolean,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val webView = cachedWebViews[accountId]
+        if (webView == null) {
+            onResult(false, "webview-not-warm")
+            return
+        }
         webView.post {
+            val requestId = "ap-" + System.currentTimeMillis()
             webView.evaluateJavascript(
-                "window.__museApprovalAction && window.__museApprovalAction($index, $allow)", null
-            )
+                "window.__museApprovalAction && window.__museApprovalAction($index, $allow, ${JSONObject.quote(requestId)})"
+            ) { result ->
+                val raw = result?.removeSurrounding("\"")?.replace("\\\"", "\"")?.trim().orEmpty()
+                onResult(raw == "clicked", raw.ifEmpty { "empty-result" })
+            }
         }
     }
 
@@ -113,12 +127,20 @@ class MuseWebViewManager {
     fun injectMessage(
         accountId: String,
         text: String,
+        broadcastId: String? = null,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         val webView = cachedWebViews[accountId]
         if (webView == null) {
             onResult(false, "webview-not-warm")
             return
+        }
+        if (broadcastId != null) {
+            val sent = sentBroadcastAccounts.getOrPut(broadcastId) { mutableSetOf() }
+            if (!sent.add(accountId)) {
+                onResult(false, "duplicate-blocked")
+                return
+            }
         }
         injectAndVerify(webView, text, 0, onResult)
     }
@@ -142,10 +164,15 @@ class MuseWebViewManager {
                     val raw = result?.removeSurrounding("\"")?.replace("\\\"", "\"").orEmpty()
                     if (raw == "confirmed") {
                         onResult(true, "confirmed")
-                    } else if (sendAttempt + 1 < MAX_SEND_ATTEMPTS) {
-                        injectAndVerify(webView, text, sendAttempt + 1, onResult)
                     } else {
-                        onResult(false, "not-confirmed")
+                        // Jangan kirim ulang: verifikasi yang terlambat tidak boleh memicu pesan ganda.
+                        webView.postDelayed({
+                            webView.evaluateJavascript(verify) { second ->
+                                val raw2 = second?.removeSurrounding("\"")?.replace("\\\"", "\"").orEmpty()
+                                if (raw2 == "confirmed") onResult(true, "confirmed")
+                                else onResult(false, "not-confirmed")
+                            }
+                        }, VERIFY_SENT_DELAY_MS)
                     }
                 }
             }, VERIFY_SENT_DELAY_MS)
@@ -531,7 +558,9 @@ class MuseWebViewManager {
 
         runCatching {
             val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val cookie = if (isMultiProfileSupported) {
+            // Header Cookie hanya untuk domain muse.ai; CDN/domain lain tidak boleh menerimanya.
+            val museHost = uri.host?.lowercase()?.let { it == "muse.ai" || it.endsWith(".muse.ai") } == true
+            val cookie = if (!museHost) null else if (isMultiProfileSupported) {
                 runCatching { ProfileStore.getInstance().getProfile(profileId) }
                     .getOrNull()
                     ?.cookieManager
@@ -713,6 +742,11 @@ class MuseWebViewManager {
                         null
                     },
                     additionalLeftText = obj.optString("additionalLeftText", "").trim(),
+                    additionalLeftValue = if (obj.has("additionalLeftValue") && !obj.isNull("additionalLeftValue")) {
+                        obj.optLong("additionalLeftValue")
+                    } else {
+                        TokenAmount.parse(obj.optString("additionalLeftText", ""))
+                    },
                     additionalPermanent = obj.optBoolean("additionalPermanent", false),
                     syncedAtEpochMs = System.currentTimeMillis()
                 )
@@ -944,6 +978,8 @@ class MuseWebViewManager {
               if (!location.hostname || location.hostname.indexOf('muse.ai') === -1) return;
 
               var FALLBACK_SUB_ACTION_ID = '406cd44441421b58cea8309747129141947de9f499';
+
+              ${IdentityScan.IDENTITY_JS}
 
               function parseSubscriptionObject(sub) {
                 if (!sub || typeof sub !== 'object') return null;
@@ -1199,6 +1235,10 @@ class MuseWebViewManager {
                     if (url && (url === '/' || url.indexOf('muse.ai/') !== -1) && url.indexOf('/api/falco') === -1) {
                       var clone = res.clone();
                       clone.text().then(function(txt) {
+                        try {
+                          if (window.__museScanTextPayload) window.__museScanTextPayload(txt);
+                          if (window.__museDetectIdentity) window.__museDetectIdentity();
+                        } catch (e) {}
                         var subParsed = parseRscText(txt);
                         if (subParsed) {
                           emitQuota(subParsed, false);
@@ -1277,6 +1317,8 @@ class MuseWebViewManager {
                       if (idEl && idEl.textContent) name = idEl.textContent.trim().split('\n')[0].trim();
                     }
                     if (!name) name = scanTitleAttrs();
+                    // Nama dari payload JSON/RSC/localStorage menang atas atribut title.
+                    if (window.__musePickIdentityName) name = window.__musePickIdentityName(name);
                     name = titleNameCandidate(name) || name;
                     if (name && name !== window.__museLastIdentity && window.MuseContainerBridge && window.MuseContainerBridge.onIdentityDetected) {
                       window.__museLastIdentity = name;
@@ -1284,6 +1326,8 @@ class MuseWebViewManager {
                     }
                   } catch (e) {}
                 }
+
+                window.__museDetectIdentity = detectIdentity;
 
                 function detectPanelState() {
                   try {
@@ -1889,17 +1933,18 @@ class MuseWebViewManager {
                   }
                 } catch (e) {}
               }
-              window.__museApprovalAction = function(index, allow) {
+              window.__museApprovalAction = function(index, allow, requestId) {
                 try {
                   var cards = approvalCards();
                   var card = cards[index];
-                  if (!card) return 'no-card';
+                  if (!card || card.isConnected === false || (document.contains && !document.contains(card))) return 'no-card';
                   var btns = card.querySelectorAll('button, [role="button"]');
                   var allowRe = /^(allow|allow once|always allow|approve|izinkan|setujui)(\s|$|\()/i;
                   var denyRe = /^(deny|decline|reject|tolak|batalkan)(\s|$|\()/i;
                   for (var i = 0; i < btns.length; i++) {
                     var b = btns[i];
                     if (!visible(b)) continue;
+                    if (b.isConnected === false || (document.contains && !document.contains(b))) continue;
                     var label = text(b);
                     if (label.length > 40 || label.indexOf('\n') >= 0) continue;
                     if (allow ? allowRe.test(label) : denyRe.test(label)) {

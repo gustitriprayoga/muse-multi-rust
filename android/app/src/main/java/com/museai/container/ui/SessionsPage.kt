@@ -83,7 +83,7 @@ fun SessionsPage(
 
         item(key = "ram_summary", contentType = "summary") {
             BentoCard(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(18.dp),
                 containerColor = MuseColors.LavenderBg,
                 borderColor = MuseColors.LavenderSoft,
                 shadowElevation = 0.dp

@@ -343,7 +343,7 @@ private fun ExpandedQuickBar(
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MuseColors.SurfaceGlass,
         border = BorderStroke(1.dp, MuseColors.WorkspaceBorder),
         shadowElevation = 8.dp,
