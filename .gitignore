@@ -1,14 +1,3 @@
 /target
 /target-update
 *.log
-
-# Android module
-android/.gradle/
-android/build/
-android/app/build/
-android/.kotlin/
-android/local.properties
-android/keystore.properties
-android/keystore/
-*.jks
-*.keystore
