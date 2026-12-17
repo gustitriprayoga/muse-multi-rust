@@ -1004,30 +1004,7 @@ const DETECTION_JS: &str = r##"
     try { window.ipc.postMessage(JSON.stringify({ type: "settings_due", id: ACCOUNT_ID })); } catch (e) {}
   }
 
-  // Approval center: hanya kartu approval nyata yang belum selesai.
-  function collectApprovalItems() {
-    var items = [];
-    try {
-      if (aaIsLogin()) return items;
-      var cards = aaApprovalCards();
-      for (var i = 0; i < cards.length && i < 20; i++) {
-        var raw = aaScopeText(cards[i]);
-        var clean = String(raw || "").replace(/\s+/g, " ").trim();
-        if (!clean) continue;
-        var parts = String(raw || "").split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
-        var title = (parts[0] || "Approval").slice(0, 100);
-        items.push({ title: title, summary: clean.slice(0, 240) });
-      }
-    } catch (e) {}
-    return items;
-  }
-  window.__musePendingApprovals = function (requestId) {
-    var items = collectApprovalItems();
-    try {
-      window.ipc.postMessage(JSON.stringify({ type: "pending_approvals_result",
-        id: ACCOUNT_ID, requestId: String(requestId || ""), items: items }));
-    } catch (e) {}
-  };
+  // Approval center handlers ada di blok __APPROVAL_CENTER__ setelah aaApprovalCards.
 
   // Broadcast: kirim satu pesan ke composer, klik Send sekali, tunggu balasan.
   // __BROADCAST_START__
@@ -1209,6 +1186,7 @@ const DETECTION_JS: &str = r##"
   var AA_ENABLED = __AUTO_APPROVE__;
   var aaTimer = null, aaNextAt = 0, aaLastDropdownAt = 0, aaStuck = {}, aaLastEvent = "";
   var aaLastActedAt = 0, aaLastStatus = "", aaPendingCount = 0;
+  // __AA_SCOPE_START__
   var AA_APPROVAL_SEL = '[data-testid*="approval" i], [data-hatch-approval], [class*="approval" i], [id*="approval" i]';
   var AA_PRIMARY_SEL = '[data-hatch-approval-primary-action="true"]';
   var AA_SENSITIVE = /\b(purchase|buy|payment|bayar|checkout|credit card|transfer|delete account|hapus akun)\b/i;
@@ -1360,6 +1338,130 @@ const DETECTION_JS: &str = r##"
     }
     return out;
   }
+  // Approval center: daftar kartu yang sama dipakai untuk list dan aksi manual.
+  function collectApprovalCards() {
+    var out = [];
+    try {
+      if (aaIsLogin()) return out;
+      var cards = aaApprovalCards();
+      for (var i = 0; i < cards.length && i < 20; i++) {
+        var raw = aaScopeText(cards[i]);
+        var clean = String(raw || "").replace(/\s+/g, " ").trim();
+        if (!clean) continue;
+        out.push(cards[i]);
+      }
+    } catch (e) {}
+    return out;
+  }
+  function collectApprovalItems() {
+    var items = [];
+    try {
+      var cards = collectApprovalCards();
+      for (var i = 0; i < cards.length; i++) {
+        var raw = aaScopeText(cards[i]);
+        var clean = String(raw || "").replace(/\s+/g, " ").trim();
+        var parts = String(raw || "").split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
+        var title = (parts[0] || "Approval").slice(0, 100);
+        items.push({ title: title, summary: clean.slice(0, 240) });
+      }
+    } catch (e) {}
+    return items;
+  }
+  window.__musePendingApprovals = function (requestId) {
+    var items = collectApprovalItems();
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "pending_approvals_result",
+        id: ACCOUNT_ID, requestId: String(requestId || ""), items: items }));
+    } catch (e) {}
+  };
+  function aaCardButtons(card) {
+    var out = [];
+    if (!card) return out;
+    if (card.tagName === "BUTTON" && aaVisible(card)) out.push(card);
+    var btns = card.querySelectorAll
+      ? card.querySelectorAll('button, [role="button"], [role="menuitem"]') : [];
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (!aaVisible(b)) continue;
+      if (out.indexOf(b) < 0) out.push(b);
+    }
+    return out;
+  }
+  function aaPickApprovalButton(card, decision) {
+    var btns = aaCardButtons(card);
+    var wantDeny = decision === "deny";
+    var skip = /options|more|detail|hide|show|tampilkan|sembunyikan/i;
+    var pick = function (el, primaryOnly) {
+      var raw = aaText(el);
+      var t = aaNorm(raw);
+      if (!t || t.length > 40 || t.indexOf("\n") >= 0) return false;
+      if (skip.test(raw)) return false;
+      if (wantDeny) return AA_DENY.test(t);
+      if (/^(allow options|more allow)/i.test(raw)) return false;
+      if (primaryOnly) {
+        return !!(el.matches && el.matches(AA_PRIMARY_SEL)) && aaIsAllow(raw);
+      }
+      return aaIsAllow(raw);
+    };
+    if (!wantDeny) {
+      for (var p = 0; p < btns.length; p++) {
+        if (pick(btns[p], true)) return btns[p];
+      }
+    }
+    for (var i = 0; i < btns.length; i++) {
+      if (pick(btns[i], false)) return btns[i];
+    }
+    return null;
+  }
+  window.__museApprovalAction = function (payload) {
+    var p = payload || {};
+    var requestId = String(p.requestId || "");
+    var index = parseInt(p.index, 10);
+    var decision = p.decision === "deny" ? "deny" : (p.decision === "approve" ? "approve" : "");
+    var reply = function (status, detail, selector) {
+      try {
+        window.ipc.postMessage(JSON.stringify({ type: "approval_action_result",
+          id: ACCOUNT_ID, requestId: requestId, index: index,
+          decision: decision, status: status,
+          detail: String(detail || "").slice(0, 160),
+          selector: String(selector || "").slice(0, 160) }));
+      } catch (e) {}
+    };
+    try {
+      if (!decision) { reply("blocked", "Keputusan tidak dikenal"); return; }
+      if (isNaN(index) || index < 0) { reply("blocked", "Index tidak valid"); return; }
+      if (!/(^|\.)muse\.ai$/.test(location.hostname)) { reply("blocked", "Bukan halaman muse.ai"); return; }
+      if (aaIsLogin()) { reply("blocked", "Belum login"); return; }
+      var cards = collectApprovalCards();
+      var card = cards[index];
+      if (!card || card.isConnected === false || (document.contains && !document.contains(card))) {
+        reply("blocked", "Kartu approval tidak ditemukan");
+        return;
+      }
+      var btn = aaPickApprovalButton(card, decision);
+      if (!btn) {
+        reply("blocked", decision === "deny" ? "Tombol tolak tidak ditemukan" : "Tombol setujui tidak ditemukan");
+        return;
+      }
+      if (btn.isConnected === false || (document.contains && !document.contains(btn))) {
+        reply("blocked", "Tombol tidak lagi terpasang");
+        return;
+      }
+      if (!aaClick(btn)) { reply("blocked", "Klik gagal"); return; }
+      aaLastActedAt = Date.now();
+      reply("ok", aaNorm(aaText(btn)), aaSelector(btn));
+      setTimeout(function () {
+        try {
+          var fresh = collectApprovalItems();
+          window.ipc.postMessage(JSON.stringify({ type: "pending_approvals_result",
+            id: ACCOUNT_ID, requestId: requestId, items: fresh }));
+        } catch (e) {}
+      }, 700);
+    } catch (e) {
+      reply("error", String((e && e.message) || e));
+    }
+  };
+  // __APPROVAL_CENTER_END__
   function aaUpdateStatus(cards) {
     var count = cards.length;
     aaPendingCount = count;
@@ -1623,6 +1725,59 @@ fn apply_settings_scrape(acc: &mut Account, msg: &serde_json::Value) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Validasi pesan `approval_action` dari dashboard UI.
+fn parse_approval_action(msg: &serde_json::Value) -> Result<(String, usize, &'static str), String> {
+    let account_id = msg["accountId"].as_str().unwrap_or("").trim().to_string();
+    if account_id.is_empty() {
+        return Err("accountId kosong".into());
+    }
+    let decision = match msg["decision"].as_str().unwrap_or("").trim() {
+        "approve" => "approve",
+        "deny" => "deny",
+        other => {
+            return Err(format!(
+                "decision tidak dikenal: {}",
+                other.chars().take(20).collect::<String>()
+            ))
+        }
+    };
+    let index = match msg["index"].as_u64() {
+        Some(i) if i <= 20 => i as usize,
+        _ => return Err("index tidak valid".into()),
+    };
+    Ok((account_id, index, decision))
+}
+
+/// Terapkan hasil aksi approval manual ke data akun.
+/// approve sukses -> "acted" (Berjalan), deny sukses -> "blocked" (Ditahan),
+/// aksi gagal -> "blocked" dengan alasan di approval_last_action.
+fn apply_approval_action_result(
+    acc: &mut Account,
+    decision: &str,
+    status: &str,
+    detail: &str,
+    now: u64,
+) -> bool {
+    acc.approval_last_at = now;
+    if status == "ok" {
+        acc.approval_last_action = if decision == "deny" {
+            "Tolak manual".into()
+        } else {
+            "Setujui manual".into()
+        };
+        acc.approval_status = if decision == "deny" {
+            "blocked".into()
+        } else {
+            "acted".into()
+        };
+    } else {
+        let reason = if detail.trim().is_empty() { status } else { detail.trim() };
+        acc.approval_last_action = format!("Gagal: {reason}").chars().take(80).collect::<String>();
+        acc.approval_status = "blocked".into();
+    }
+    true
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -3645,6 +3800,80 @@ impl App {
                     self.log_proxy(&format!("[settings] scrape manual gagal: akun {id} tidak ditemukan"));
                 }
             }
+            Some("approval_action") => {
+                let (account_id, index, decision) = match parse_approval_action(&msg) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        self.log_proxy(&format!("[approval] ditolak: {err}"));
+                        return;
+                    }
+                };
+                let request_id = msg["requestId"].as_str().unwrap_or("").to_string();
+                let label = self.store.accounts.iter().find(|a| a.id == account_id)
+                    .map(|a| a.name.clone()).unwrap_or_else(|| account_id.clone());
+                if !self.store.accounts.iter().any(|a| a.id == account_id) {
+                    self.log_proxy(&format!("[approval] gagal: akun {account_id} tidak ditemukan"));
+                    self.emit_ui_event("approval_action_result", &serde_json::json!({
+                        "accountId": account_id, "requestId": request_id, "index": index,
+                        "decision": decision, "status": "blocked",
+                        "detail": "Akun tidak ditemukan"
+                    }));
+                    return;
+                }
+                self.ensure_view(&account_id);
+                let payload = serde_json::json!({
+                    "requestId": request_id, "index": index, "decision": decision
+                });
+                let script = format!(
+                    "window.__museApprovalAction && window.__museApprovalAction({});",
+                    payload
+                );
+                if let Some(view) = self.views.get(&account_id) {
+                    let _ = view.evaluate_script(&script);
+                    self.log_proxy(&format!(
+                        "[approval] {label}: {decision} index {index} dikirim"
+                    ));
+                } else {
+                    self.log_proxy(&format!(
+                        "[approval] gagal: webview {label} tidak tersedia"
+                    ));
+                    self.emit_ui_event("approval_action_result", &serde_json::json!({
+                        "accountId": account_id, "requestId": request_id, "index": index,
+                        "decision": decision, "status": "blocked",
+                        "detail": "Webview akun tidak tersedia"
+                    }));
+                }
+            }
+            Some("approval_action_result") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let request_id = msg["requestId"].as_str().unwrap_or("").to_string();
+                let decision = msg["decision"].as_str().unwrap_or("").to_string();
+                let status = msg["status"].as_str().unwrap_or("").chars().take(20).collect::<String>();
+                let detail = msg["detail"].as_str().unwrap_or("").chars().take(160).collect::<String>();
+                let selector = msg["selector"].as_str().unwrap_or("").chars().take(160).collect::<String>();
+                let index = msg["index"].as_u64().unwrap_or(0);
+                let now = now_unix();
+                let mut label = id.clone();
+                let mut changed = false;
+                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+                    label = acc.name.clone();
+                    changed = apply_approval_action_result(acc, &decision, &status, &detail, now);
+                }
+                if changed {
+                    save_store(&self.dir, &self.store);
+                    self.push_state();
+                }
+                self.log_proxy(&format!(
+                    "[approval] {label}: {} index {} -> {} ({}) [{}]",
+                    if decision == "deny" { "tolak" } else { "setujui" },
+                    index, status, detail, selector
+                ));
+                self.emit_ui_event("approval_action_result", &serde_json::json!({
+                    "accountId": id, "requestId": request_id, "index": index,
+                    "decision": decision, "status": status, "detail": detail
+                }));
+                self.push_approvals();
+            }
             Some("get_pending_approvals") => {
                 let req = msg["requestId"].as_str().unwrap_or("").to_string();
                 self.pending_approvals_request = req.clone();
@@ -3668,7 +3897,19 @@ impl App {
                         items.push(serde_json::json!({ "title": title, "summary": summary }));
                     }
                 }
-                self.pending_approvals.insert(id, items);
+                let count = items.len() as u64;
+                self.pending_approvals.insert(id.clone(), items);
+                let mut changed = false;
+                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+                    if acc.approval_pending_count != count {
+                        acc.approval_pending_count = count;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    save_store(&self.dir, &self.store);
+                    self.push_state();
+                }
                 self.push_approvals();
             }
             Some("broadcast_send") => self.handle_broadcast_send(&msg),
@@ -4344,5 +4585,227 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         let replies: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_reply").collect();
         assert_eq!(replies.len(), 1, "{raw}");
         assert_eq!(replies[0]["messageIds"][0], "m-assist-1");
+    }
+
+    #[test]
+    fn approval_action_parse_and_state_transitions() {
+        let ok = parse_approval_action(&serde_json::json!({
+            "type": "approval_action", "accountId": "acc1", "index": 1, "decision": "approve"
+        }))
+        .unwrap();
+        assert_eq!(ok, ("acc1".to_string(), 1, "approve"));
+        let deny = parse_approval_action(&serde_json::json!({
+            "accountId": "acc2", "index": 0, "decision": "deny"
+        }))
+        .unwrap();
+        assert_eq!(deny, ("acc2".to_string(), 0, "deny"));
+        assert!(parse_approval_action(&serde_json::json!({
+            "accountId": "", "index": 0, "decision": "approve"
+        }))
+        .is_err());
+        assert!(parse_approval_action(&serde_json::json!({
+            "accountId": "acc1", "index": 0, "decision": "delete"
+        }))
+        .is_err());
+        assert!(parse_approval_action(&serde_json::json!({
+            "accountId": "acc1", "index": 99, "decision": "approve"
+        }))
+        .is_err());
+        assert!(parse_approval_action(&serde_json::json!({
+            "accountId": "acc1", "decision": "approve"
+        }))
+        .is_err());
+
+        let mut acc = Account::new("acc1".into(), "Akun 1".into(), "#4f7cff".into());
+        acc.approval_status = "pending".into();
+        acc.approval_pending_count = 2;
+        assert!(apply_approval_action_result(&mut acc, "approve", "ok", "Allow", 1_700_000_000));
+        assert_eq!(acc.approval_status, "acted");
+        assert_eq!(acc.approval_last_action, "Setujui manual");
+        assert_eq!(acc.approval_last_at, 1_700_000_000);
+        assert!(apply_approval_action_result(&mut acc, "deny", "ok", "Deny", 1_700_000_010));
+        assert_eq!(acc.approval_status, "blocked");
+        assert_eq!(acc.approval_last_action, "Tolak manual");
+        assert!(apply_approval_action_result(
+            &mut acc, "deny", "blocked", "Tombol tolak tidak ditemukan", 1_700_000_020
+        ));
+        assert_eq!(acc.approval_status, "blocked");
+        assert_eq!(acc.approval_last_action, "Gagal: Tombol tolak tidak ditemukan");
+    }
+
+    const APPROVAL_HARNESS: &str = r#"
+const ipc = [];
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+global.ACCOUNT_ID = 'acc1';
+global.Event = class { constructor(t) { this.type = t; } };
+global.MouseEvent = class { constructor(t) { this.type = t; } };
+global.PointerEvent = class { constructor(t) { this.type = t; } };
+const stats = { card1Allow: 0, card1Deny: 0, card2Allow: 0, card2Deny: 0, share: 0 };
+function makeBtn(label, id, onClick) {
+  return {
+    tagName: 'BUTTON', isConnected: true, disabled: false, offsetParent: {},
+    innerText: label, textContent: label, className: id, id: id,
+    getAttribute(k) {
+      if (k === 'aria-label') return label;
+      if (k === 'data-testid') return id;
+      return null;
+    },
+    matches() { return false; },
+    getBoundingClientRect() { return { width: 60, height: 30 }; },
+    dispatchEvent() { return true; },
+    click() { if (onClick) onClick(); }
+  };
+}
+function makeCard(text, buttons) {
+  const card = {
+    tagName: 'DIV', isConnected: true, _text: text, _buttons: buttons,
+    get innerText() { return card._text; },
+    getBoundingClientRect() { return { width: 320, height: 140 }; },
+    querySelectorAll(sel) { return sel.indexOf('button') === 0 ? card._buttons : []; },
+    querySelector() { return null; },
+    closest(sel) { return sel.indexOf('approval') >= 0 ? card : null; },
+    contains(el) { return el === card || card._buttons.indexOf(el) >= 0; }
+  };
+  buttons.forEach(b => { b.closest = (sel) => sel.indexOf('approval') >= 0 ? card : null; });
+  return card;
+}
+const card1Allow = makeBtn('Allow', 'card1-allow-btn', () => { stats.card1Allow++; card1._text = 'Instagram post\nAllowed'; });
+const card1Deny = makeBtn('Deny', 'card1-deny-btn', () => { stats.card1Deny++; card1._text = 'Instagram post\nDenied'; });
+const card1 = makeCard('Instagram post\nNeeds approval', [card1Allow, card1Deny]);
+const card2Allow = makeBtn('Allow', 'card2-allow-btn', () => { stats.card2Allow++; card2._text = 'Threads post\nAllowed'; });
+const card2Deny = makeBtn('Deny', 'card2-deny-btn', () => { stats.card2Deny++; card2._text = 'Threads post\nDenied'; });
+const card2 = makeCard('Threads post\nNeeds approval', [card2Allow, card2Deny]);
+const shareBtn = makeBtn('Share', 'outside-share-btn', () => { stats.share++; });
+global.document = {
+  body: { innerText: 'Feed' },
+  querySelector() { return null; },
+  contains() { return true; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('[data-testid*="approval"') === 0) return [card1, card2];
+    if (sel.indexOf('button') === 0) return [shareBtn];
+    if (sel.indexOf('[role="menuitem"]') === 0) return [];
+    return [];
+  }
+};
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+"#;
+
+    #[test]
+    fn approval_action_js_clicks_only_target_card_and_honors_deny() {
+        let block = extract_between(DETECTION_JS, "// __AA_SCOPE_START__", "// __APPROVAL_CENTER_END__");
+        let script = format!(
+            "{APPROVAL_HARNESS}\n{block}\n(async () => {{\n window.__museApprovalAction({{ requestId: 'r1', index: 1, decision: 'approve' }});\n const afterFirst = JSON.parse(JSON.stringify(stats));\n const ipcFirst = ipc.slice();\n await new Promise(r => setTimeout(r, 850));\n window.__museApprovalAction({{ requestId: 'r2', index: 0, decision: 'deny' }});\n await new Promise(r => setTimeout(r, 850));\n console.log(JSON.stringify({{ afterFirst, ipcFirst, stats, ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+
+        // approve index 1 hanya menyentuh kartu ke-2; tombol Share di luar kartu tidak disentuh.
+        assert_eq!(v["afterFirst"]["card2Allow"], 1, "{raw}");
+        assert_eq!(v["afterFirst"]["card2Deny"], 0, "{raw}");
+        assert_eq!(v["afterFirst"]["card1Allow"], 0, "{raw}");
+        assert_eq!(v["afterFirst"]["card1Deny"], 0, "{raw}");
+        assert_eq!(v["afterFirst"]["share"], 0, "{raw}");
+
+        let ipc_first = v["ipcFirst"].as_array().unwrap();
+        let res1: Vec<_> = ipc_first.iter().filter(|m| m["type"] == "approval_action_result").collect();
+        assert_eq!(res1.len(), 1, "{raw}");
+        assert_eq!(res1[0]["status"], "ok", "{raw}");
+        assert_eq!(res1[0]["decision"], "approve", "{raw}");
+        assert_eq!(res1[0]["index"], 1, "{raw}");
+        assert!(res1[0]["selector"].as_str().unwrap().contains("card2-allow-btn"), "{raw}");
+
+        // deny index 0 setelah kartu ke-2 selesai menekan tombol Tolak kartu ke-1.
+        assert_eq!(v["stats"]["card1Deny"], 1, "{raw}");
+        assert_eq!(v["stats"]["card1Allow"], 0, "{raw}");
+        assert_eq!(v["stats"]["card2Deny"], 0, "{raw}");
+        assert_eq!(v["stats"]["share"], 0, "{raw}");
+
+        let ipc = v["ipc"].as_array().unwrap();
+        let results: Vec<_> = ipc.iter().filter(|m| m["type"] == "approval_action_result").collect();
+        assert_eq!(results.len(), 2, "{raw}");
+        let res2 = results.iter().find(|m| m["requestId"] == "r2").unwrap();
+        assert_eq!(res2["status"], "ok", "{raw}");
+        assert_eq!(res2["decision"], "deny", "{raw}");
+        assert_eq!(res2["index"], 0, "{raw}");
+        assert!(res2["selector"].as_str().unwrap().contains("card1-deny-btn"), "{raw}");
+
+        let pending: Vec<_> = ipc.iter().filter(|m| m["type"] == "pending_approvals_result").collect();
+        let p1 = pending.iter().find(|m| m["requestId"] == "r1").unwrap();
+        assert_eq!(p1["items"].as_array().unwrap().len(), 1, "{raw}");
+        let p2 = pending.iter().find(|m| m["requestId"] == "r2").unwrap();
+        assert_eq!(p2["items"].as_array().unwrap().len(), 0, "{raw}");
+    }
+
+    #[test]
+    fn approval_action_js_blocks_missing_deny_and_detached_button() {
+        let block = extract_between(DETECTION_JS, "// __AA_SCOPE_START__", "// __APPROVAL_CENTER_END__");
+        let harness = r#"
+const ipc = [];
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+global.ACCOUNT_ID = 'acc1';
+global.Event = class { constructor(t) { this.type = t; } };
+global.MouseEvent = class { constructor(t) { this.type = t; } };
+global.PointerEvent = class { constructor(t) { this.type = t; } };
+const clicks = { aAllow: 0, bAllow: 0, bDeny: 0 };
+function makeBtn(label, id, onClick) {
+  return {
+    tagName: 'BUTTON', isConnected: true, disabled: false, offsetParent: {},
+    innerText: label, textContent: label, className: id, id: id,
+    getAttribute(k) { return k === 'aria-label' ? label : (k === 'data-testid' ? id : null); },
+    matches() { return false; },
+    getBoundingClientRect() { return { width: 60, height: 30 }; },
+    dispatchEvent() { return true; },
+    click() { if (onClick) onClick(); }
+  };
+}
+function makeCard(text, buttons) {
+  const card = {
+    tagName: 'DIV', isConnected: true, _text: text, _buttons: buttons,
+    get innerText() { return card._text; },
+    getBoundingClientRect() { return { width: 320, height: 140 }; },
+    querySelectorAll(sel) { return sel.indexOf('button') === 0 ? card._buttons : []; },
+    querySelector() { return null; },
+    closest(sel) { return sel.indexOf('approval') >= 0 ? card : null; },
+    contains(el) { return el === card || card._buttons.indexOf(el) >= 0; }
+  };
+  buttons.forEach(b => { b.closest = (sel) => sel.indexOf('approval') >= 0 ? card : null; });
+  return card;
+}
+const aAllow = makeBtn('Allow', 'a-allow-btn', () => { clicks.aAllow++; });
+const cardA = makeCard('Gmail draft\nNeeds approval', [aAllow]);
+const bAllow = makeBtn('Allow', 'b-allow-btn', () => { clicks.bAllow++; });
+const bDeny = makeBtn('Deny', 'b-deny-btn', () => { clicks.bDeny++; });
+const cardB = makeCard('Threads post\nNeeds approval', [bAllow, bDeny]);
+global.document = {
+  body: { innerText: 'Feed' },
+  querySelector() { return null; },
+  contains(el) { return el !== bDeny; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('[data-testid*="approval"') === 0) return [cardA, cardB];
+    if (sel.indexOf('[role="menuitem"]') === 0) return [];
+    return [];
+  }
+};
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+"#;
+        let script = format!(
+            "{harness}\n{block}\nwindow.__museApprovalAction({{ requestId: 'm1', index: 0, decision: 'deny' }});\nwindow.__museApprovalAction({{ requestId: 'm2', index: 1, decision: 'deny' }});\nsetTimeout(() => console.log(JSON.stringify({{ clicks, ipc }})), 50);"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        assert_eq!(v["clicks"]["aAllow"], 0, "{raw}");
+        assert_eq!(v["clicks"]["bAllow"], 0, "{raw}");
+        assert_eq!(v["clicks"]["bDeny"], 0, "{raw}");
+        let ipc = v["ipc"].as_array().unwrap();
+        let results: Vec<_> = ipc.iter().filter(|m| m["type"] == "approval_action_result").collect();
+        assert_eq!(results.len(), 2, "{raw}");
+        let r1 = results.iter().find(|m| m["requestId"] == "m1").unwrap();
+        assert_eq!(r1["status"], "blocked", "{raw}");
+        assert!(r1["detail"].as_str().unwrap().contains("Tombol tolak"), "{raw}");
+        let r2 = results.iter().find(|m| m["requestId"] == "m2").unwrap();
+        assert_eq!(r2["status"], "blocked", "{raw}");
+        assert!(r2["detail"].as_str().unwrap().contains("tidak lagi terpasang"), "{raw}");
     }
 }
