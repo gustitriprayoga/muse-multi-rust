@@ -664,6 +664,26 @@ class MuseWebViewManager {
         }
     }
 
+    /** Impor sesi terenkripsi (eksperimental). Cookie tidak pernah ditulis ke log/plaintext. */
+    fun importSessionCookies(accountId: String, encryptedPayload: String, passphrase: String): Boolean {
+        val decrypted = SessionCrypto.decrypt(encryptedPayload, passphrase) ?: return false
+        val cookies = runCatching { JSONObject(decrypted).optString("cookies", "") }.getOrDefault("")
+        if (cookies.isBlank()) return false
+        val manager = runCatching {
+            if (isMultiProfileSupported) {
+                ProfileStore.getInstance().getProfile(accountId)?.cookieManager
+            } else null
+        }.getOrNull() ?: CookieManager.getInstance()
+        cookies.split(';').map { it.trim() }.filter { it.isNotEmpty() }.forEach { pair ->
+            manager.setCookie(MuseAccount.MUSE_BASE_URL, pair)
+        }
+        manager.flush()
+        cachedWebViews[accountId]?.post {
+            cachedWebViews[accountId]?.reload()
+        }
+        return true
+    }
+
     fun syncQuotaNow(accountId: String) {
         val webView = cachedWebViews[accountId] ?: return
         webView.post {
