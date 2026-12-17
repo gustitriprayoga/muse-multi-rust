@@ -424,10 +424,15 @@
     }
 
     var ub = document.getElementById('updateBtn');
-    ub.textContent = s.update_available
-      ? 'Update Tersedia — Pasang Sekarang'
-      : 'Cek Update (v' + (s.version || '?') + ')';
+    ub.textContent = s.update_checking
+      ? 'Memeriksa update…'
+      : (s.update_available
+        ? 'Update Tersedia — Pasang Sekarang'
+        : 'Cek Update (v' + (s.version || '?') + ')');
     ub.className = s.update_available ? 'primary' : '';
+    ub.title = 'Terpasang v' + (s.version || '?') +
+      (s.update_latest ? ' • Terbaru terdeteksi ' + s.update_latest : '');
+    ub.disabled = !!s.update_checking;
     if (s.update_message) {
       document.getElementById('sub').innerHTML += '<br>' + esc(s.update_message);
     }

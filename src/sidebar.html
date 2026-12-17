@@ -231,9 +231,14 @@
     }
     var ub = document.getElementById('updateBtn');
     ub.className = state.update_available ? 'available' : '';
-    ub.innerHTML = state.update_available
-      ? '&#11015; Update Tersedia — Pasang Sekarang'
-      : '&#8635; Cek Update (v' + (state.version || '?') + ')';
+    ub.innerHTML = state.update_checking
+      ? 'Memeriksa update…'
+      : (state.update_available
+        ? '&#11015; Update Tersedia — Pasang Sekarang'
+        : '&#8635; Cek Update (v' + (state.version || '?') + ')');
+    ub.disabled = !!state.update_checking;
+    ub.title = 'Terpasang v' + (state.version || '?') +
+      (state.update_latest ? ' • Terbaru terdeteksi ' + state.update_latest : '');
     document.getElementById('updateMsg').textContent = state.update_message || '';
 
     var list = document.getElementById('list');

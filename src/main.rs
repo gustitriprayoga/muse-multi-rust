@@ -1189,6 +1189,7 @@ enum UserEvent {
     Ipc(String),
     ReloadUi,
     BuildLog(String),
+    UpdateCheck(UpdateCheckResult),
 }
 
 fn version_newer(latest: &str, current: &str) -> bool {
@@ -1216,7 +1217,7 @@ fn spawn_release_checker(repo: String, proxy: EventLoopProxy<UserEvent>) {
 
 fn run_hidden(program: &str, args: &[&str]) -> Option<std::process::Output> {
     let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
+    cmd.args(args).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1225,53 +1226,230 @@ fn run_hidden(program: &str, args: &[&str]) -> Option<std::process::Output> {
     cmd.output().ok()
 }
 
-fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
-    // Repo private: pakai GitHub CLI (gh) yang sudah login sebagai Bos.
-    // Fallback curl untuk repo publik.
-    let api_path = format!("repos/{repo}/releases/latest");
-    let out = run_hidden("gh", &["api", &api_path]).filter(|o| o.status.success())
-        .or_else(|| {
-            let url = format!("https://api.github.com/{api_path}");
-            run_hidden("curl.exe", &["-s", "-H", "Accept: application/vnd.github+json",
-                "-H", "User-Agent: muse-multi-akun", &url])
-        });
-    let Some(out) = out else { return };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
-    let tag = json["tag_name"].as_str().unwrap_or("");
-    if tag.is_empty() || !version_newer(tag, APP_VERSION) {
-        return;
+#[derive(Clone)]
+struct UpdateCheckResult {
+    ok: bool,
+    latest: String,
+    newer: bool,
+    downloaded: bool,
+    message: String,
+}
+
+fn update_error(message: impl Into<String>) -> UpdateCheckResult {
+    UpdateCheckResult {
+        ok: false,
+        latest: String::new(),
+        newer: false,
+        downloaded: false,
+        message: message.into(),
     }
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(180)
+        .collect()
+}
+
+fn parse_latest_tag(stdout: &[u8]) -> Result<String, String> {
+    let json = serde_json::from_slice::<serde_json::Value>(stdout)
+        .map_err(|e| format!("respons GitHub bukan JSON valid ({e})"))?;
+    let tag = json["tag_name"].as_str().unwrap_or("").trim().to_string();
+    if tag.is_empty() {
+        let msg = json["message"].as_str().unwrap_or("").trim();
+        return Err(if msg.is_empty() {
+            "rilis terbaru tidak berisi tag_name".into()
+        } else {
+            format!("GitHub: {}", first_line(msg))
+        });
+    }
+    Ok(tag)
+}
+
+fn gh_error_message(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if low.contains("auth login")
+        || low.contains("not logged")
+        || low.contains("authentication")
+        || low.contains("bad credentials")
+        || low.contains("401")
+    {
+        return "Gagal cek update: GitHub CLI belum login. Jalankan: gh auth login".into();
+    }
+    if low.contains("404") || low.contains("not found") {
+        return "Gagal cek update: rilis tidak ditemukan. Repo private butuh gh yang sudah login dan punya akses (gh auth login).".into();
+    }
+    if raw.trim().is_empty() {
+        "Gagal cek update: perintah gh gagal tanpa pesan.".into()
+    } else {
+        format!("Gagal cek update: {}", first_line(raw))
+    }
+}
+
+fn run_curl(args: &[&str]) -> Option<std::process::Output> {
+    run_hidden("curl.exe", args).or_else(|| run_hidden("curl", args))
+}
+
+/// Cek rilis terbaru ke GitHub lalu (bila lebih baru) unduh exe ke staging.
+/// Hasil selalu dikembalikan sebagai UpdateCheckResult agar UI bisa menampilkan
+/// versi terbaru atau pesan error yang konkret.
+fn check_github_release_inner(
+    repo: &str,
+    current_version: &str,
+    progress: &mut dyn FnMut(String),
+) -> UpdateCheckResult {
+    if repo.trim().is_empty() {
+        return update_error("Gagal cek update: repo GitHub belum diatur.");
+    }
+    let api_path = format!("repos/{repo}/releases/latest");
+    let url = format!("https://api.github.com/{api_path}");
+    let gh = run_hidden("gh", &["api", &api_path]);
+    let mut used_curl = false;
+    let out = match gh {
+        Some(o) if o.status.success() => o,
+        Some(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let err = if err.is_empty() {
+                String::from_utf8_lossy(&o.stdout).trim().to_string()
+            } else {
+                err
+            };
+            // Fallback curl hanya berguna untuk repo publik.
+            match run_curl(&["-s", "-H", "Accept: application/vnd.github+json",
+                "-H", "User-Agent: muse-multi-akun", &url])
+            {
+                Some(c) if c.status.success() => {
+                    if parse_latest_tag(&c.stdout).is_ok() {
+                        used_curl = true;
+                        c
+                    } else {
+                        return update_error(gh_error_message(&err));
+                    }
+                }
+                _ => return update_error(gh_error_message(&err)),
+            }
+        }
+        None => match run_curl(&["-s", "-H", "Accept: application/vnd.github+json",
+            "-H", "User-Agent: muse-multi-akun", &url])
+        {
+            Some(c) if c.status.success() => {
+                if parse_latest_tag(&c.stdout).is_ok() {
+                    used_curl = true;
+                    c
+                } else {
+                    return update_error(
+                        "Gagal cek update: GitHub CLI (gh) tidak terpasang. Pasang gh lalu jalankan: gh auth login",
+                    );
+                }
+            }
+            Some(c) => {
+                let err = String::from_utf8_lossy(&c.stderr).trim().to_string();
+                return update_error(format!(
+                    "Gagal cek update: GitHub CLI (gh) tidak terpasang dan curl gagal ({}). Pasang gh lalu jalankan: gh auth login",
+                    first_line(&err)
+                ));
+            }
+            None => {
+                return update_error(
+                    "Gagal cek update: GitHub CLI (gh) tidak terpasang. Pasang gh lalu jalankan: gh auth login",
+                )
+            }
+        },
+    };
+    let tag = match parse_latest_tag(&out.stdout) {
+        Ok(t) => t,
+        Err(e) => {
+            let hint = if used_curl {
+                " Repo private butuh GitHub CLI yang sudah login (gh auth login)."
+            } else {
+                ""
+            };
+            return update_error(format!("Gagal cek update: {e}.{hint}"));
+        }
+    };
+    if !version_newer(&tag, current_version) {
+        return UpdateCheckResult {
+            ok: true,
+            latest: tag.clone(),
+            newer: false,
+            downloaded: false,
+            message: format!(
+                "Sudah versi terbaru (v{current_version}). Rilis terbaru: {tag}."
+            ),
+        };
+    }
+    let json = match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+        Ok(j) => j,
+        Err(e) => return update_error(format!("Gagal membaca data rilis: {e}")),
+    };
     let Some(staged_dir) = std::env::current_exe().ok()
         .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
         .and_then(|release| release.parent().map(|p| p.to_path_buf()))
         .map(|target| target.join("..").join("target-update").join("release"))
-    else { return };
+    else {
+        return update_error("Gagal cek update: lokasi folder update tidak diketahui.");
+    };
     let _ = std::fs::create_dir_all(&staged_dir);
     let staged = staged_dir.join("muse-multi-akun.exe");
-    let _ = proxy.send_event(UserEvent::BuildLog(
-        format!("Rilis GitHub {tag} ditemukan, mengunduh update...")));
+    progress(format!("Rilis GitHub {tag} ditemukan, mengunduh update..."));
     let staged_str = staged.to_string_lossy().to_string();
     let dir_str = staged_dir.to_string_lossy().to_string();
-    let gh_ok = run_hidden("gh", &["release", "download", tag, "--repo", repo,
+    let gh_ok = run_hidden("gh", &["release", "download", &tag, "--repo", repo,
         "--pattern", "*.exe", "--dir", &dir_str, "--clobber"])
         .map(|o| o.status.success()).unwrap_or(false);
-    let curl_ok = if gh_ok { true } else {
+    let downloaded = if gh_ok {
+        true
+    } else {
         json["assets"].as_array()
             .and_then(|a| a.iter().find(|x| x["name"].as_str()
                 .map(|n| n.ends_with(".exe")).unwrap_or(false)))
             .and_then(|a| a["browser_download_url"].as_str())
-            .map(|url| run_hidden("curl.exe", &["-sL", "-o", &staged_str, url])
+            .map(|url| run_curl(&["-sL", "-o", &staged_str, url])
                 .map(|o| o.status.success()).unwrap_or(false))
             .unwrap_or(false)
     };
-    if curl_ok && std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) > 500_000 {
-        let _ = proxy.send_event(UserEvent::BuildLog(
-            format!("Update {tag} terunduh. Klik Update Tersedia untuk memasang.")));
+    if downloaded && std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) > 500_000 {
+        progress(format!("Update {tag} terunduh. Klik Update Tersedia untuk memasang."));
+        UpdateCheckResult {
+            ok: true,
+            latest: tag.clone(),
+            newer: true,
+            downloaded: true,
+            message: format!(
+                "Update {tag} tersedia dan siap dipasang. Terpasang: v{current_version}."
+            ),
+        }
     } else {
         let _ = std::fs::remove_file(&staged);
-        let _ = proxy.send_event(UserEvent::BuildLog(
-            format!("Unduh update {tag} gagal. Pastikan gh sudah login (gh auth login).")));
+        UpdateCheckResult {
+            ok: true,
+            latest: tag.clone(),
+            newer: true,
+            downloaded: false,
+            message: format!(
+                "Update {tag} terdeteksi, tetapi unduhan gagal. Pastikan gh sudah login (gh auth login)."
+            ),
+        }
     }
+}
+
+fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
+    let progress_proxy = proxy.clone();
+    let mut progress = |line: String| {
+        let _ = progress_proxy.send_event(UserEvent::BuildLog(line));
+    };
+    let result = check_github_release_inner(repo, APP_VERSION, &mut progress);
+    let _ = proxy.send_event(UserEvent::UpdateCheck(result));
+}
+
+fn spawn_manual_update_check(repo: String, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        check_github_release(&repo, &proxy);
+    });
 }
 
 /// Auto-build watcher: awasi src/main.rs + Cargo.toml di folder project.
@@ -1629,6 +1807,10 @@ struct App {
     last_debug: HashMap<String, String>,
     update_available: bool,
     update_message: String,
+    update_latest: String,
+    update_checking: bool,
+    update_error: String,
+    update_checked_at: u64,
     exit_requested: bool,
     proxy_child: Option<std::process::Child>,
     /// true hanya bila tunnel benar-benar hidup; webview memakai proxy
@@ -1673,6 +1855,10 @@ impl App {
             "version": APP_VERSION,
             "update_available": self.update_available,
             "update_message": self.update_message,
+            "update_latest": self.update_latest,
+            "update_checking": self.update_checking,
+            "update_error": self.update_error,
+            "update_checked_at": self.update_checked_at,
             "proxy_enabled": self.store.proxy_enabled,
             "proxy_status": self.proxy_status,
             "proxy_pubkey": self.proxy_pubkey,
@@ -1942,6 +2128,29 @@ impl App {
         }
     }
 
+    fn handle_update_check(&mut self, res: UpdateCheckResult) {
+        self.update_checking = false;
+        self.update_checked_at = now_unix();
+        if !res.latest.is_empty() {
+            self.update_latest = res.latest.clone();
+        }
+        if res.ok {
+            if res.downloaded {
+                self.update_available = true;
+                self.update_error.clear();
+            } else if res.newer {
+                self.update_error = res.message.clone();
+            } else {
+                self.update_error.clear();
+            }
+        } else {
+            self.update_error = res.message.clone();
+        }
+        self.update_message = res.message.clone();
+        self.log_proxy(&format!("Cek update: {}", res.message));
+        self.push_state();
+    }
+
     fn handle_ipc(&mut self, body: &str) {
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(body) else {
             return;
@@ -2023,7 +2232,7 @@ impl App {
                     }
                 }
             }
-            Some("update") => {
+            Some("update") | Some("check_update") => {
                 match staged_update() {
                     Some(staged) => {
                         // Jalankan exe hasil rebuild dalam mode pasang-update,
@@ -2039,17 +2248,38 @@ impl App {
                                 save_store(&self.dir, &self.store);
                                 self.exit_requested = true;
                             } else {
-                                self.update_message =
-                                    "Gagal memulai update.".to_string();
+                                let msg = "Gagal memulai update.".to_string();
+                                self.update_error = msg.clone();
+                                self.update_message = msg;
                                 self.push_state();
                             }
                         }
                     }
                     None => {
-                        self.update_available = false;
-                        self.update_message =
-                            format!("Sudah versi terbaru (v{APP_VERSION}).");
-                        self.push_state();
+                        // Tidak ada exe staging: picu pengecekan GitHub nyata.
+                        if self.update_checking {
+                            self.push_state();
+                        } else {
+                            self.update_checking = true;
+                            self.update_error.clear();
+                            self.update_message = format!(
+                                "Memeriksa update... (terpasang v{APP_VERSION})"
+                            );
+                            self.log_proxy(&format!(
+                                "Cek update manual dimulai (terpasang v{APP_VERSION})."
+                            ));
+                            self.push_state();
+                            if self.store.github_repo.trim().is_empty() {
+                                self.handle_update_check(update_error(
+                                    "Gagal cek update: repo GitHub belum diatur.",
+                                ));
+                            } else {
+                                spawn_manual_update_check(
+                                    self.store.github_repo.clone(),
+                                    self.proxy.clone(),
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -2390,6 +2620,10 @@ fn main() {
         last_debug: HashMap::new(),
         update_available: staged_update().is_some(),
         update_message: String::new(),
+        update_latest: String::new(),
+        update_checking: false,
+        update_error: String::new(),
+        update_checked_at: 0,
         exit_requested: false,
         proxy_active: proxy_child.is_some(),
         proxy_child,
@@ -2423,6 +2657,9 @@ fn main() {
                 app.refresh_update();
                 app.push_state();
             }
+            Event::UserEvent(UserEvent::UpdateCheck(res)) => {
+                app.handle_update_check(res);
+            }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 app.handle_ipc(&body);
                 if app.exit_requested {
@@ -2444,4 +2681,112 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod update_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn version_compare_and_parse() {
+        assert!(version_newer("v0.3.12", "0.3.11"));
+        assert!(!version_newer("v0.3.11", "0.3.11"));
+        assert!(!version_newer("garbage", "0.3.11"));
+        assert_eq!(
+            parse_latest_tag(br#"{"tag_name":"v0.3.12"}"#).unwrap(),
+            "v0.3.12"
+        );
+        let err = parse_latest_tag(br#"{"message":"Not Found"}"#).unwrap_err();
+        assert!(err.contains("Not Found"), "err={err}");
+        assert!(gh_error_message("HTTP 401: Bad credentials").contains("gh auth login"));
+        assert!(gh_error_message("HTTP 404: Not Found").contains("Repo private"));
+    }
+
+    #[test]
+    fn manual_check_runs_real_lookup_and_reports_errors() {
+        let dir = std::env::temp_dir().join(format!("muse-gh-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"#!/bin/sh
+if [ "$FAKE_GH_MODE" = "fail" ]; then
+  echo "To get started with GitHub CLI, please run:  gh auth login" >&2
+  exit 1
+fi
+if [ "$1" = "api" ]; then
+  printf '%s' "$FAKE_GH_JSON"
+  exit 0
+fi
+if [ "$1" = "release" ] && [ "$2" = "download" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--dir" ]; then
+      mkdir -p "$a"
+      dd if=/dev/zero of="$a/muse-multi-akun.exe" bs=1024 count=600 2>/dev/null
+      exit 0
+    fi
+    prev="$a"
+  done
+fi
+exit 1
+"#;
+        for name in ["gh", "curl", "curl.exe"] {
+            let path = dir.join(name);
+            let body = if name == "gh" {
+                script.to_string()
+            } else {
+                "#!/bin/sh\necho 'curl: (6) Could not resolve host' >&2\nexit 6\n".to_string()
+            };
+            std::fs::write(&path, body).unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{old_path}", dir.display()));
+
+        // 1. Respons dummy "v0.3.11" -> terdeteksi sebagai rilis terbaru, bukan newer.
+        std::env::set_var("FAKE_GH_MODE", "ok");
+        std::env::set_var("FAKE_GH_JSON", r#"{"tag_name":"v0.3.11"}"#);
+        let mut logs = Vec::new();
+        let res = check_github_release_inner(
+            "gustitriprayoga/muse-multi-rust",
+            "0.3.11",
+            &mut |l| logs.push(l),
+        );
+        assert!(res.ok, "msg={}", res.message);
+        assert_eq!(res.latest, "v0.3.11");
+        assert!(!res.newer && !res.downloaded);
+        assert!(res.message.contains("Sudah versi terbaru (v0.3.11)"));
+        assert!(res.message.contains("v0.3.11"));
+
+        // 2. Respons dummy lebih baru -> newer + terunduh ke staging.
+        std::env::set_var("FAKE_GH_JSON", r#"{"tag_name":"v9.9.9"}"#);
+        let res2 = check_github_release_inner(
+            "gustitriprayoga/muse-multi-rust",
+            "0.3.11",
+            &mut |l| logs.push(l),
+        );
+        assert!(res2.ok, "msg={}", res2.message);
+        assert!(res2.newer && res2.downloaded, "msg={}", res2.message);
+        assert!(res2.message.contains("v9.9.9"));
+        assert!(logs.iter().any(|l| l.contains("mengunduh update")));
+
+        // 3. gh belum login -> error konkret yang bisa ditampilkan UI.
+        std::env::set_var("FAKE_GH_MODE", "fail");
+        let res3 = check_github_release_inner(
+            "gustitriprayoga/muse-multi-rust",
+            "0.3.11",
+            &mut |_| {},
+        );
+        assert!(!res3.ok);
+        assert!(res3.message.contains("gh auth login"), "msg={}", res3.message);
+
+        std::env::set_var("PATH", old_path);
+        let _ = std::fs::remove_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target-update/release/muse-multi-akun.exe"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
