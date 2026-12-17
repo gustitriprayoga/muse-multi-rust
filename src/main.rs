@@ -1112,7 +1112,7 @@ const DETECTION_JS: &str = r##"
         }
         await sleep(1000);
       }
-      if (alive()) { broadcastDone[key] = "timeout"; progress("failed", "Balasan agent tidak terdeteksi dalam 90 detik"); }
+      if (alive()) { broadcastDone[key] = "done"; progress("reply_timeout", "Terkirim, balasan belum terdeteksi dalam 90 detik"); }
     } catch (e) {
       broadcastDone[key] = "failed";
       progress("failed", "Error: " + String(e && e.message || e).slice(0, 120));
@@ -1500,7 +1500,7 @@ const DETECTION_JS: &str = r##"
         var cards = aaIsLogin() ? [] : aaApprovalCards();
         aaUpdateStatus(cards);
         if (!aaIsLogin()) {
-          // 1. Menu "Always allow" yang sudah terbuka (teks menu eksplisit).
+          // 1. Menu "Always allow" yang sudah terbuka, HANYA di dalam kartu approval nyata.
           var menus = document.querySelectorAll('[role="menuitem"]');
           for (var i = 0; i < menus.length; i++) {
             var m = menus[i];
@@ -1509,18 +1509,22 @@ const DETECTION_JS: &str = r##"
             if (mt.toLowerCase().indexOf("always allow") < 0) continue;
             var menuScope = m.closest('[role="menu"]') || m;
             if (menuScope === document.body) menuScope = m;
-            var mc = aaScopeText(menuScope);
+            var mApproval = aaApprovalScope(menuScope) || aaApprovalScope(m);
+            if (!mApproval) continue;
+            var mc = aaScopeText(mApproval);
             if (aaSensitive(mc) || aaResolved(mc)) continue;
             if (!aaStuckOk("menu|" + mt.slice(0, 40))) continue;
             if (aaAct(m, mt)) return;
           }
-          // 2. Dropdown opsi allow (aria-label eksplisit; maks 1x per 15 detik).
+          // 2. Dropdown opsi allow (aria-label eksplisit; maks 1x per 15 detik),
+          //    HANYA bila tombolnya berada di dalam kartu approval nyata.
           var dd = document.querySelectorAll(
             'button[aria-label*="allow options" i], button[aria-label*="More allow" i]');
           for (var j = 0; j < dd.length; j++) {
             var d = dd[j];
             if (!aaVisible(d) || d.getAttribute("aria-expanded") === "true") continue;
-            var dScope = aaApprovalScope(d) || d;
+            var dScope = aaApprovalScope(d);
+            if (!dScope) continue;
             var dc = aaScopeText(dScope) || d.getAttribute("aria-label") || "";
             if (aaSensitive(dc) || aaResolved(dc)) continue;
             if (now - aaLastDropdownAt < 15000) continue;
@@ -2463,8 +2467,9 @@ fn data_dir() -> PathBuf {
 
 fn load_store(dir: &PathBuf) -> Store {
     let path = dir.join("accounts.json");
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(mut store) = serde_json::from_str::<Store>(&text) {
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Store>(&text) {
+            Ok(mut store) => {
             if !store.accounts.is_empty() {
                 // Perbaiki nama hasil deteksi lama yang ternyata ID sesi.
                 for acc in store.accounts.iter_mut() {
@@ -2522,6 +2527,13 @@ fn load_store(dir: &PathBuf) -> Store {
                 }
                 return store;
             }
+            }
+            Err(e) => append_log_line(dir, "store", &format!("gagal parse accounts.json: {e}")),
+        },
+        Err(e) => {
+            if path.exists() {
+                append_log_line(dir, "store", &format!("gagal membaca accounts.json: {e}"));
+            }
         }
     }
     Store {
@@ -2544,10 +2556,30 @@ fn load_store(dir: &PathBuf) -> Store {
     }
 }
 
+fn append_log_line(dir: &std::path::Path, tag: &str, msg: &str) {
+    use std::io::Write;
+    let line = format!("[{}] [{}] {}", fmt_time_wib(now_unix()), tag, msg);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true).append(true).open(dir.join("proxy.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 fn save_store(dir: &PathBuf, store: &Store) {
-    let _ = std::fs::create_dir_all(dir);
-    if let Ok(text) = serde_json::to_string_pretty(store) {
-        let _ = std::fs::write(dir.join("accounts.json"), text);
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        append_log_line(dir, "store", &format!("gagal membuat folder data: {e}"));
+        return;
+    }
+    let text = match serde_json::to_string_pretty(store) {
+        Ok(t) => t,
+        Err(e) => {
+            append_log_line(dir, "store", &format!("gagal serialisasi accounts.json: {e}"));
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(dir.join("accounts.json"), text) {
+        append_log_line(dir, "store", &format!("gagal menulis accounts.json: {e}"));
     }
 }
 
@@ -2685,6 +2717,20 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (size.width, size.height)
 }
 
+fn broadcast_tally(results: &HashMap<String, String>) -> (usize, usize, usize, usize) {
+    let mut sent = 0;
+    let mut skipped = 0;
+    let mut failed = 0;
+    for status in results.values() {
+        match status.as_str() {
+            "sent" => sent += 1,
+            "skipped" => skipped += 1,
+            _ => failed += 1,
+        }
+    }
+    (sent, skipped, failed, results.len())
+}
+
 struct BroadcastCurrent {
     account_id: String,
     stage: String,
@@ -2697,6 +2743,8 @@ struct BroadcastJob {
     queue: Vec<String>,
     current: Option<BroadcastCurrent>,
     next_allowed_at: u64,
+    /// Status terakhir per akun: queued | sent | skipped | failed.
+    results: HashMap<String, String>,
 }
 
 struct App {
@@ -2869,20 +2917,32 @@ impl App {
         spawn_release_checker(self.store.github_repo.clone(), self.proxy.clone());
         let (w, h) = logical_size(&self.window);
 
-        let sidebar = WebViewBuilder::new()
+        let sidebar = match WebViewBuilder::new()
             .with_html(ui_html(&self.dir, "sidebar.html", include_str!("sidebar.html")))
             .with_bounds(sidebar_bounds(w, h, self.sidebar_w()))
             .with_ipc_handler(self.ipc_handler())
             .build_as_child(&self.window)
-            .expect("gagal membuat webview sidebar");
+        {
+            Ok(v) => v,
+            Err(e) => {
+                self.log_proxy(&format!("[ui] gagal membuat webview sidebar: {e}"));
+                return;
+            }
+        };
         self.sidebar = Some(sidebar);
 
-        let dashboard = WebViewBuilder::new()
+        let dashboard = match WebViewBuilder::new()
             .with_html(ui_html(&self.dir, "dashboard.html", include_str!("dashboard.html")))
             .with_bounds(main_bounds(w, h, self.sidebar_w()))
             .with_ipc_handler(self.ipc_handler())
             .build_as_child(&self.window)
-            .expect("gagal membuat webview dashboard");
+        {
+            Ok(v) => v,
+            Err(e) => {
+                self.log_proxy(&format!("[ui] gagal membuat webview dashboard: {e}"));
+                return;
+            }
+        };
         self.dashboard = Some(dashboard);
 
         // Muat semua akun di belakang layar agar status login dan nama/email
@@ -2918,7 +2978,7 @@ impl App {
                 "--proxy-server=socks5://127.0.0.1:{}", self.store.proxy_local_port
             ));
         }
-        let view = builder
+        let view = match builder
             .with_url(HOME_URL)
             .with_bounds(main_bounds(w, h, self.sidebar_w()))
             .with_visible(false)
@@ -2926,7 +2986,13 @@ impl App {
             .with_ipc_handler(self.ipc_handler())
             .with_new_window_req_handler(|_url, _features| NewWindowResponse::Allow)
             .build_as_child(&self.window)
-            .expect("gagal membuat webview akun");
+        {
+            Ok(v) => v,
+            Err(e) => {
+                self.log_proxy(&format!("[webview] gagal membuat webview akun {id}: {e}"));
+                return;
+            }
+        };
         self.contexts.insert(id.to_string(), context);
         self.views.insert(id.to_string(), view);
     }
@@ -3213,12 +3279,17 @@ impl App {
             return;
         }
         let count = ids.len();
+        let results = ids
+            .iter()
+            .map(|id| (id.clone(), "queued".to_string()))
+            .collect::<HashMap<_, _>>();
         self.active_broadcast = Some(BroadcastJob {
             id: bid.clone(),
             text,
             queue: ids,
             current: None,
             next_allowed_at: 0,
+            results,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
         self.broadcast_tick();
@@ -3231,6 +3302,7 @@ impl App {
         let detail = msg["detail"].as_str().unwrap_or("").chars().take(160).collect::<String>();
         let now = now_unix();
         let mut forward = false;
+        let mut out_status = status.clone();
         let mut label = acc.clone();
         if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
             label = acc_data.name.clone();
@@ -3239,6 +3311,7 @@ impl App {
             if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
                 match status.as_str() {
                     "sent" => {
+                        job.results.insert(acc.clone(), "sent".into());
                         if let Some(cur) = job.current.as_mut() {
                             if cur.stage != "waiting_reply" {
                                 cur.stage = "waiting_reply".into();
@@ -3247,7 +3320,16 @@ impl App {
                             }
                         }
                     }
+                    "reply_timeout" => {
+                        // Pesan sudah terkirim; balasan belum terdeteksi bukan kegagalan kirim.
+                        job.results.insert(acc.clone(), "sent".into());
+                        job.current = None;
+                        job.next_allowed_at = now + 3;
+                        out_status = "sent".into();
+                        forward = true;
+                    }
                     "skipped" | "failed" => {
+                        job.results.insert(acc.clone(), status.clone());
                         job.current = None;
                         job.next_allowed_at = now + 3;
                         forward = true;
@@ -3258,10 +3340,10 @@ impl App {
         }
         if forward {
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
-                "broadcastId": bid, "accountId": acc, "status": status, "detail": detail
+                "broadcastId": bid, "accountId": acc, "status": out_status, "detail": detail
             }));
-            if status == "skipped" || status == "failed" {
-                self.log_proxy(&format!("[broadcast] {bid} {label}: {status} ({detail})"));
+            if out_status == "skipped" || out_status == "failed" {
+                self.log_proxy(&format!("[broadcast] {bid} {label}: {out_status} ({detail})"));
             }
         }
     }
@@ -3297,18 +3379,27 @@ impl App {
         }
         let now = now_unix();
         let mut progress_events: Vec<(String, String, String, String)> = Vec::new();
+        let mut reply_timeouts: Vec<(String, String)> = Vec::new();
         let mut start: Option<(String, String, String)> = None;
         let mut done_id: Option<String> = None;
         let mut skipped_invalid: Vec<(String, String)> = Vec::new();
         if let Some(job) = self.active_broadcast.as_mut() {
             if let Some(cur) = job.current.as_ref() {
                 if now > cur.deadline {
-                    let detail = if cur.stage == "waiting_reply" {
-                        "Balasan agent tidak terdeteksi dalam 90 detik"
+                    if cur.stage == "waiting_reply" {
+                        // Kirim sudah sukses; jangan ubah hasil menjadi gagal hanya karena
+                        // balasan agent belum muncul.
+                        job.results.insert(cur.account_id.clone(), "sent".into());
+                        reply_timeouts.push((job.id.clone(), cur.account_id.clone()));
                     } else {
-                        "Timeout menunggu respons webview"
-                    };
-                    progress_events.push((job.id.clone(), cur.account_id.clone(), "failed".into(), detail.into()));
+                        job.results.insert(cur.account_id.clone(), "failed".into());
+                        progress_events.push((
+                            job.id.clone(),
+                            cur.account_id.clone(),
+                            "failed".into(),
+                            "Timeout menunggu respons webview".into(),
+                        ));
+                    }
                     job.current = None;
                     job.next_allowed_at = now + 3;
                 }
@@ -3324,12 +3415,17 @@ impl App {
                     start = Some((job.id.clone(), acc_id, job.text.clone()));
                     break;
                 } else {
+                    job.results.insert(acc_id.clone(), "skipped".into());
                     skipped_invalid.push((job.id.clone(), acc_id));
                 }
             }
             if job.current.is_none() && job.queue.is_empty() {
                 done_id = Some(job.id.clone());
             }
+        }
+        for (bid, acc) in reply_timeouts {
+            let label = self.store.accounts.iter().find(|a| a.id == acc).map(|a| a.name.clone()).unwrap_or_else(|| acc.clone());
+            self.log_proxy(&format!("[broadcast] {bid} {label}: terkirim, balasan belum terdeteksi"));
         }
         for (bid, acc, status, detail) in progress_events {
             let label = self.store.accounts.iter().find(|a| a.id == acc).map(|a| a.name.clone()).unwrap_or_else(|| acc.clone());
@@ -3358,9 +3454,23 @@ impl App {
             }
         }
         if let Some(bid) = done_id {
+            let results = self
+                .active_broadcast
+                .as_ref()
+                .map(|job| job.results.clone())
+                .unwrap_or_default();
+            let (sent, skipped, failed, total) = broadcast_tally(&results);
             self.active_broadcast = None;
-            self.log_proxy(&format!("[broadcast] {bid} selesai"));
-            self.emit_ui_event("broadcast_done", &serde_json::json!({ "broadcastId": bid }));
+            self.log_proxy(&format!(
+                "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"
+            ));
+            self.emit_ui_event("broadcast_done", &serde_json::json!({
+                "broadcastId": bid,
+                "sent": sent,
+                "skipped": skipped,
+                "failed": failed,
+                "total": total
+            }));
         }
     }
 
@@ -3388,8 +3498,12 @@ impl App {
     }
 
     fn handle_ipc(&mut self, body: &str) {
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(body) else {
-            return;
+        let msg = match serde_json::from_str::<serde_json::Value>(body) {
+            Ok(v) => v,
+            Err(e) => {
+                self.log_proxy(&format!("[ipc] pesan tidak valid diabaikan: {e}"));
+                return;
+            }
         };
         match msg["type"].as_str() {
             Some("ready") => self.push_state(),
@@ -4045,6 +4159,7 @@ fn main() {
         let _ = std::fs::create_dir_all(&dir);
         let msg = format!("panic: {info}\n");
         let _ = std::fs::write(dir.join("panic.log"), msg);
+        append_log_line(&dir, "panic", &format!("{info}"));
     }));
 
     let dir = data_dir();
@@ -4071,9 +4186,14 @@ fn main() {
     if let Some(icon) = load_window_icon() {
         window_builder = window_builder.with_window_icon(Some(icon));
     }
-    let window = window_builder
-        .build(&event_loop)
-        .expect("gagal membuat window");
+    let window = match window_builder.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => {
+            append_log_line(&dir, "window", &format!("gagal membuat window: {e}"));
+            eprintln!("gagal membuat window: {e}");
+            return;
+        }
+    };
 
     let proxy_configured =
         !store.proxy_host.trim().is_empty() && !store.proxy_user.trim().is_empty();
@@ -4820,4 +4940,97 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         assert!(html.contains("approvalCenterMsg"), "pesan gagal approval tidak ada");
         assert!(html.contains("b.sending = false"), "progres broadcast tidak ditutup");
     }
+    #[test]
+    fn broadcast_tally_reports_sent_skipped_failed() {
+        let mut results = HashMap::new();
+        results.insert("a".to_string(), "sent".to_string());
+        results.insert("b".to_string(), "skipped".to_string());
+        results.insert("c".to_string(), "failed".to_string());
+        results.insert("d".to_string(), "queued".to_string());
+        let (sent, skipped, failed, total) = broadcast_tally(&results);
+        assert_eq!((sent, skipped, failed, total), (1, 1, 2, 4));
+    }
+
+    #[test]
+    fn auto_approve_only_clicks_inside_approval_card() {
+        let block = extract_between(
+            DETECTION_JS,
+            "// __AA_SCOPE_START__",
+            "window.__museSetAutoApprove = function",
+        );
+        let harness = r#"
+const stats = { menu: 0, dropdown: 0, share: 0, primary: 0 };
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+global.ACCOUNT_ID = 'acc1';
+global.Event = class { constructor(t) { this.type = t; } };
+global.MouseEvent = class { constructor(t) { this.type = t; } };
+global.PointerEvent = class { constructor(t) { this.type = t; } };
+var AA_ENABLED = true;
+var aaTimer = null, aaNextAt = 0, aaLastDropdownAt = 0, aaStuck = {}, aaLastEvent = "";
+var aaLastActedAt = 0, aaLastStatus = "", aaPendingCount = 0;
+function makeBtn(label, onClick, opts) {
+  opts = opts || {};
+  return {
+    tagName: 'BUTTON', isConnected: true, disabled: false, offsetParent: {},
+    innerText: label, textContent: label, className: '', id: '',
+    getAttribute(k) {
+      if (k === 'aria-label') return opts.ariaLabel || label;
+      if (k === 'data-hatch-approval-primary-action') return opts.primary ? 'true' : null;
+      return null;
+    },
+    matches(sel) { return !!opts.primary && sel.indexOf('data-hatch-approval-primary-action') >= 0; },
+    getBoundingClientRect() { return { width: 80, height: 30 }; },
+    dispatchEvent() { return true; },
+    closest(sel) {
+      if (sel.indexOf('data-hatch-approval') >= 0 || sel.indexOf('approval') >= 0) return opts.card || null;
+      return null;
+    },
+    click() { onClick(); }
+  };
+}
+const outsideMenu = makeBtn('Always allow', () => { stats.menu++; }, { ariaLabel: 'Always allow' });
+const outsideDd = makeBtn('Allow options', () => { stats.dropdown++; }, { ariaLabel: 'Allow options' });
+const outsideShare = makeBtn('Share', () => { stats.share++; });
+const primary = makeBtn('Allow', () => { stats.primary++; }, { primary: true, ariaLabel: 'Allow' });
+const card = {
+  tagName: 'DIV', isConnected: true, _text: 'Gmail draft\nNeeds approval', _buttons: [primary],
+  get innerText() { return card._text; },
+  getBoundingClientRect() { return { width: 320, height: 140 }; },
+  querySelectorAll(sel) { return sel.indexOf('button') === 0 ? card._buttons : []; },
+  querySelector() { return null; },
+  closest(sel) { return (sel.indexOf('approval') >= 0 || sel.indexOf('data-hatch-approval') >= 0) ? card : null; },
+  contains(el) { return el === card || card._buttons.indexOf(el) >= 0; }
+};
+primary.closest = (sel) => (sel.indexOf('approval') >= 0 || sel.indexOf('data-hatch-approval') >= 0) ? card : null;
+outsideShare.closest = () => null;
+outsideMenu.closest = () => null;
+outsideDd.closest = () => null;
+global.document = {
+  body: { innerText: 'Feed' },
+  documentElement: {},
+  querySelector() { return null; },
+  contains() { return true; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('[role="menuitem"]') === 0) return [outsideMenu];
+    if (sel.indexOf('allow options') >= 0) return [outsideDd];
+    if (sel.indexOf('data-hatch-approval-primary-action') >= 0) return [primary];
+    if (sel.indexOf('[data-testid*="approval"') === 0) return [card];
+    if (sel === 'button') return [outsideShare, primary];
+    return [];
+  }
+};
+window.ipc = { postMessage() {} };
+"#;
+        let script = format!(
+            "{harness}\n{block}\naaTick();\nsetTimeout(() => {{ console.log(JSON.stringify(stats)); process.exit(0); }}, 100);"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        assert_eq!(v["primary"], 1, "{raw}");
+        assert_eq!(v["menu"], 0, "{raw}");
+        assert_eq!(v["dropdown"], 0, "{raw}");
+        assert_eq!(v["share"], 0, "{raw}");
+    }
+
 }

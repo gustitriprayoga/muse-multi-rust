@@ -898,6 +898,10 @@
     b.lastDoneId = p.broadcastId || b.activeId || b.lastDoneId;
     if (!p.broadcastId || b.activeId === p.broadcastId) b.activeId = null;
     var c = bcastCounts(b);
+    if (typeof p.sent === 'number' && typeof p.skipped === 'number' && typeof p.failed === 'number') {
+      c = { sent: p.sent, skipped: p.skipped, failed: p.failed, pending: 0,
+            total: (typeof p.total === 'number') ? p.total : (p.sent + p.skipped + p.failed) };
+    }
     bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.',
       c.failed > 0 ? 'error' : 'ok');
     renderBroadcastResults();
