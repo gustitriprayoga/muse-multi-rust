@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<style>
+  :root{--bg:#0F172A;--panel:#1B2336;--panel2:#232E47;--border:#334155;--text:#F8FAFC;--muted:#94A3B8;--faint:#64748B;--blue:#38BDF8;--green:#22C55E;--orange:#f39c3c;--red:#ef476f}
+  *{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",system-ui,sans-serif}
+  body{background:var(--bg);color:var(--text);min-height:100vh;padding:30px 28px;overflow-y:auto}
+  .wrap{max-width:1020px;margin:0 auto}
+  header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  h1{font-size:27px;font-weight:800;letter-spacing:.01em}
+  .sub{color:var(--muted);font-size:13px;margin-top:5px;line-height:1.65}
+  .actions{display:flex;gap:8px;flex-wrap:wrap}
+  .actions button{padding:10px 16px;border-radius:11px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;font-weight:700;cursor:pointer}
+  .actions button:hover{background:var(--panel2)}
+  .actions button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+  .actions button.primary:hover{background:#3d68e0}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:24px 0 14px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:18px}
+  .card .label{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .card .value{font-size:34px;font-weight:800;margin-top:6px;line-height:1.1}
+  .card .note{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.55}
+  .card.green .value{color:var(--green)}.card.orange .value{color:var(--orange)}.card.blue .value{color:var(--blue)}
+  #proxyCard{margin:0 0 24px}
+  #proxyState{font-size:24px}
+  #proxyLog{margin-top:14px;background:#0b0c10;border:1px solid var(--border);border-radius:12px;padding:12px 14px;font-family:Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.75;color:#a7adc0;max-height:170px;overflow-y:auto;white-space:pre-wrap;scrollbar-width:thin}
+  h2{font-size:16px;font-weight:800;margin:6px 0 12px}
+  .accounts{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+  .acc{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:16px;cursor:pointer;text-align:left;color:inherit;width:100%;transition:border-color .12s,background .12s}
+  .acc:hover{border-color:var(--blue);background:var(--panel2)}
+  .acc-top{display:flex;align-items:center;gap:12px}
+  .dot{width:42px;height:42px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;color:#fff}
+  .acc-name{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .acc-email{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+  .pill{margin-left:auto;flex:none;font-size:10px;font-weight:800;padding:4px 9px;border-radius:999px;background:#262a38;color:var(--muted);letter-spacing:.03em}
+  .pill.login{background:rgba(47,191,113,.16);color:var(--green)}
+  .pill.perlu_login{background:rgba(243,156,60,.16);color:var(--orange)}
+  .usage{margin-top:14px}
+  .usage-top{display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px}
+  .usage-top .k{color:var(--faint)}.usage-top .v{font-weight:800;color:var(--green)}
+  .usage-top .v.low{color:var(--orange)}.usage-top .v.empty{color:var(--red)}
+  .bar{height:8px;border-radius:999px;background:#262a38;overflow:hidden}
+  .bar>div{height:100%;border-radius:999px;background:var(--green)}
+  .bar>div.low{background:var(--orange)}.bar>div.empty{background:var(--red)}
+  .usage-note{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.55}
+  .acc-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:14px;font-size:12px}
+  .acc-stats .k{color:var(--faint)}.acc-stats .v{color:#d6d8de;font-weight:600;text-align:right}
+  .guide{margin-top:22px;background:var(--panel);border:1px dashed #343a4d;border-radius:16px;padding:18px;font-size:13px;line-height:1.85;color:#c9ccd4}
+  .guide b{color:#fff}
+  footer{margin-top:18px;font-size:11px;color:var(--faint);text-align:center;line-height:1.6}
+  .proxy-line{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:12px}
+  .proxy-line .pdot{width:9px;height:9px;border-radius:50%;flex:none;background:#64748B}
+  .proxy-line .pdot.ok{background:#22C55E}.proxy-line .pdot.bad{background:#EF4444}.proxy-line .pdot.busy{background:#F59E0B}
+  .proxy-line .pip{color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .proxy-line button{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:11.5px;font-weight:800;cursor:pointer;flex:none}
+  .proxy-line button:hover{border-color:var(--green);color:#4ADE80}
+  .pxform{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin-top:14px}
+  .pxform input{padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:#0B1120;color:#fff;font-size:12.5px;outline:none;width:100%}
+  .pxform input:focus{border-color:var(--green)}
+  .pxactions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .pxactions button{padding:10px 16px;border-radius:10px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:800;cursor:pointer}
+  .pxactions button.save{background:var(--green);border-color:var(--green);color:#052e16}
+  .pxactions button:hover{filter:brightness(1.15)}
+  #proxyMsg{font-size:11.5px;color:var(--muted);margin-top:8px;min-height:14px}
+  details.pxdetails{margin-top:6px}
+  details.pxdetails summary{font-size:12.5px;font-weight:800;cursor:pointer;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>&#128202; Dashboard Statistik</h1>
+      <div class="sub" id="sub">Memuat data akun…</div>
+    </div>
+    <div class="actions">
+      <button id="updateBtn">&#8635; Cek Update</button>
+      <button id="checkProxyBtn">Cek Proxy Semua Akun</button>
+      <button id="refreshBtn">&#8635; Perbarui Status</button>
+      <button id="addBtn" class="primary">+ Tambah Akun</button>
+    </div>
+  </header>
+
+  <section class="cards">
+    <div class="card blue"><div class="label">Total Akun</div><div class="value" id="cTotal">–</div><div class="note">tersimpan di aplikasi ini</div></div>
+    <div class="card green"><div class="label">Sudah Login</div><div class="value" id="cLogin">–</div><div class="note">sesi aktif terdeteksi</div></div>
+    <div class="card orange"><div class="label">Perlu Login</div><div class="value" id="cNeed">–</div><div class="note">klik akunnya untuk login</div></div>
+    <div class="card"><div class="label">App Dibuka</div><div class="value" id="cLaunch">–</div><div class="note" id="cLaunchNote">kali</div></div>
+  </section>
+
+  <section class="card" id="proxyCard">
+    <div class="label">Status Proxy (SSH SOCKS5)</div>
+    <div class="value" id="proxyState">–</div>
+    <div class="note" id="proxyNote">–</div>
+    <div class="pxactions">
+      <button id="proxyBtn">Proxy: ...</button>
+    </div>
+    <details class="pxdetails">
+      <summary>Pengaturan Proxy (SSH SOCKS5)</summary>
+      <div class="pxform">
+        <input id="pxHost" placeholder="IP / Host VPS">
+        <input id="pxSshPort" placeholder="Port SSH" type="number">
+        <input id="pxLocalPort" placeholder="Port lokal" type="number">
+        <input id="pxUser" placeholder="User SSH">
+        <input id="pxPassword" placeholder="Password SSH (tidak disimpan)" type="password" style="grid-column:span 2">
+      </div>
+      <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
+      <div class="note">Password hanya dipakai selama app jalan dan tidak disimpan.</div>
+    </details>
+    <div id="proxyMsg"></div>
+    <div id="proxyLog"></div>
+  </section>
+
+  <h2>Akun Saya</h2>
+  <section class="accounts" id="accounts"></section>
+
+  <div class="guide" id="guide"></div>
+  <footer>Nama &amp; email dibaca otomatis dari halaman Muse setelah login. Sesi tiap akun tersimpan terpisah di PC ini.</footer>
+</div>
+<script>
+  function send(obj) { window.ipc.postMessage(JSON.stringify(obj)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtDate(sec) {
+    if (!sec) return '–';
+    try {
+      return new Date(sec * 1000).toLocaleString('id-ID', {
+        day: 'numeric', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit'
+      });
+    } catch (e) { return '–'; }
+  }
+  function statusLabel(a) {
+    if (a.status === 'login') return 'SUDAH LOGIN';
+    if (a.status === 'perlu_login') return 'PERLU LOGIN';
+    return 'MEMERIKSA…';
+  }
+
+  function usageHtml(a) {
+    var used = (typeof a.usage_used_percent === 'number') ? a.usage_used_percent : -1;
+    if (used < 0) {
+      return '<div class="usage"><div class="usage-note">Sisa usage: belum terbaca. ' +
+        'Buka akun ini (atau Settings \u2192 Usage di Muse) agar terbaca otomatis.</div></div>';
+    }
+    var left = Math.max(0, Math.min(100, 100 - used));
+    var cls = left <= 10 ? 'empty' : (left <= 30 ? 'low' : '');
+    var note = [];
+    if (a.plan) note.push('Plan ' + a.plan);
+    note.push('terpakai ' + Math.round(used) + '% minggu ini');
+    if (a.usage_reset) note.push('reset: ' + a.usage_reset);
+    if (a.usage_extra) note.push(a.usage_extra);
+    if (a.username) note.push('@' + a.username);
+    return '<div class="usage">' +
+      '<div class="usage-top"><span class="k">Sisa usage mingguan</span>' +
+      '<span class="v ' + cls + '">' + Math.round(left) + '%</span></div>' +
+      '<div class="bar"><div class="' + cls + '" style="width:' + left + '%"></div></div>' +
+      '<div class="usage-note">' + esc(note.join(' \u2022 ')) + '</div></div>';
+  }
+
+  function proxyLineHtml(a, s) {
+    var dotCls = a.proxy_checking ? 'busy' : (a.proxy_ip ? 'ok' : (a.proxy_checked_at ? 'bad' : ''));
+    var txt = a.proxy_checking ? 'Mengecek proxy…'
+      : (a.proxy_ip ? 'IP keluar: ' + a.proxy_ip + (a.proxy_checked_at ? ' • ' + fmtDate(a.proxy_checked_at) : '')
+      : (a.proxy_checked_at ? 'Cek terakhir gagal' : 'Proxy belum dicek'));
+    return '<div class="proxy-line"><i class="pdot ' + dotCls + '"></i>' +
+      '<span class="pip">' + esc(txt) + '</span>' +
+      '<button data-check="' + esc(a.id) + '">Cek Proxy</button></div>';
+  }
+  window.render = function (s) {
+    var accounts = s.accounts || [];
+    var loggedIn = accounts.filter(function (a) { return a.status === 'login'; }).length;
+    var needLogin = accounts.filter(function (a) { return a.status === 'perlu_login'; }).length;
+    var unknown = accounts.length - loggedIn - needLogin;
+
+    document.getElementById('sub').innerHTML =
+      'Selamat datang kembali, Bos. Ringkasan semua akun Muse dalam satu tempat.' +
+      '<br>Pertama dibuka: ' + esc(fmtDate(s.first_launch_at)) +
+      ' • Terakhir dibuka: ' + esc(fmtDate(s.last_launch_at));
+    document.getElementById('cTotal').textContent = accounts.length;
+    document.getElementById('cLogin').textContent = loggedIn;
+    document.getElementById('cNeed').textContent = needLogin;
+    document.getElementById('cLaunch').textContent = s.launch_count || 0;
+    document.getElementById('cLaunchNote').textContent =
+      'kali' + (unknown > 0 ? ' • ' + unknown + ' akun masih diperiksa' : '');
+
+    var pActive = !!s.proxy_active;
+    var ps = document.getElementById('proxyState');
+    ps.textContent = pActive ? 'AKTIF' : 'TIDAK AKTIF';
+    ps.style.color = pActive ? '#2fbf71' : '#ef476f';
+    document.getElementById('proxyNote').textContent =
+      (s.proxy_status || '') +
+      (s.proxy_host ? ' • ' + (s.proxy_user || '') + '@' + s.proxy_host + ':' + (s.proxy_ssh_port || '') +
+        ' • SOCKS5 lokal 127.0.0.1:' + (s.proxy_local_port || 1081) : ' • belum diisi, atur di sidebar');
+    var plog = (s.proxy_log || []).slice(-30);
+    document.getElementById('proxyLog').textContent =
+      plog.length ? plog.join('\n') : 'Log proxy kosong. Nyalakan proxy dari Pengaturan Proxy di sidebar.';
+    var pb = document.getElementById('proxyBtn');
+    pb.textContent = s.proxy_enabled ? 'Proxy: AKTIF (klik untuk matikan)' : 'Proxy: MATI (klik untuk nyalakan)';
+    pb.style.borderColor = s.proxy_active ? '#22C55E' : '';
+    document.getElementById('proxyMsg').textContent = s.proxy_status || '';
+    if (!window.__pxFilled) {
+      window.__pxFilled = true;
+      document.getElementById('pxHost').value = s.proxy_host || '';
+      document.getElementById('pxSshPort').value = s.proxy_ssh_port || 22;
+      document.getElementById('pxLocalPort').value = s.proxy_local_port || 1081;
+      document.getElementById('pxUser').value = s.proxy_user || '';
+    }
+    var box = document.getElementById('accounts');
+    box.innerHTML = '';
+    accounts.forEach(function (a) {
+      var initial = (a.name || a.email || '?').trim().charAt(0).toUpperCase() || '?';
+      var el = document.createElement('button');
+      el.className = 'acc';
+      el.innerHTML =
+        '<div class="acc-top">' +
+          '<div class="dot" style="background:' + esc(a.color) + '">' + esc(initial) + '</div>' +
+          '<div style="min-width:0"><div class="acc-name">' + esc(a.name) + '</div>' +
+          '<div class="acc-email">' + esc(a.email || 'Email belum terdeteksi') + '</div></div>' +
+          '<span class="pill ' + esc(a.status || '') + '">' + statusLabel(a) + '</span>' +
+        '</div>' +
+        usageHtml(a) +
+        proxyLineHtml(a, s) +
+        '<div class="acc-stats">' +
+          '<span class="k">Dibuka</span><span class="v">' + (a.open_count || 0) + ' kali</span>' +
+          '<span class="k">Terakhir aktif</span><span class="v">' + esc(fmtDate(a.last_active_at)) + '</span>' +
+          '<span class="k">Terakhir terdeteksi</span><span class="v">' + esc(fmtDate(a.last_detected_at)) + '</span>' +
+          '<span class="k">Ditambahkan</span><span class="v">' + esc(fmtDate(a.created_at)) + '</span>' +
+        '</div>';
+      el.onclick = function () { send({ type: 'switch', id: a.id }); };
+      var cb = el.querySelector('[data-check]');
+      if (cb) cb.onclick = function (ev) { ev.stopPropagation(); send({ type: 'check_proxy', id: a.id }); };
+      box.appendChild(el);
+    });
+
+    var ub = document.getElementById('updateBtn');
+    ub.textContent = s.update_available
+      ? 'Update Tersedia — Pasang Sekarang'
+      : 'Cek Update (v' + (s.version || '?') + ')';
+    ub.className = s.update_available ? 'primary' : '';
+    if (s.update_message) {
+      document.getElementById('sub').innerHTML += '<br>' + esc(s.update_message);
+    }
+    var guide = document.getElementById('guide');
+    if (needLogin > 0 || unknown > 0) {
+      guide.innerHTML = '<b>Cara melengkapi nama akun otomatis:</b><br>' +
+        '1. Klik kartu akun yang berstatus <b>PERLU LOGIN</b>.<br>' +
+        '2. Login seperti biasa di halaman Muse.<br>' +
+        '3. Selesai — nama &amp; email akun akan terbaca otomatis dan muncul di sidebar dan dashboard ini. ' +
+        'Nama hasil deteksi tidak akan menimpa nama yang Bos ganti manual.';
+    } else {
+      guide.innerHTML = '<b>Semua akun sudah login.</b> Klik kartu akun untuk membukanya, ' +
+        'atau tombol <b>Dashboard Statistik</b> di sidebar untuk kembali ke halaman ini kapan saja.';
+    }
+  };
+
+  document.getElementById('updateBtn').onclick = function () { send({ type: 'update' }); };
+  document.getElementById('addBtn').onclick = function () { send({ type: 'add' }); };
+  document.getElementById('proxyBtn').onclick = function () { send({ type: 'toggle_proxy' }); };
+  document.getElementById('pxSave').onclick = function () {
+    send({ type: 'save_proxy',
+      host: document.getElementById('pxHost').value.trim(),
+      ssh_port: parseInt(document.getElementById('pxSshPort').value, 10) || 22,
+      local_port: parseInt(document.getElementById('pxLocalPort').value, 10) || 1081,
+      user: document.getElementById('pxUser').value.trim(),
+      password: document.getElementById('pxPassword').value });
+  };
+  document.getElementById('checkProxyBtn').onclick = function () { send({ type: 'check_proxy_all' }); };
+  document.getElementById('refreshBtn').onclick = function () { send({ type: 'refresh' }); };
+
+  send({ type: 'ready' });
+</script>
+</body>
+</html>
