@@ -109,7 +109,10 @@
     cursor:pointer;transition:background .12s ease,transform .12s ease;box-shadow:0 8px 18px rgba(29,78,216,.22);
   }
   .btn-primary:hover{background:#1E40AF;transform:translateY(-1px)}
-  .btn-primary:disabled{opacity:.55;cursor:default;transform:none}
+  .btn-primary:disabled{opacity:.7;cursor:default;transform:none;background:#3B6FD8;border-color:#3B6FD8}
+  .btn-primary.is-busy{display:inline-flex;align-items:center;gap:7px}
+  .btn-primary.is-busy::before{content:"";width:11px;height:11px;border-radius:50%;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;animation:spin .7s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
   .btn-ghost-danger{
     padding:6px 11px;border-radius:10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#B91C1C;font-size:11px;font-weight:800;cursor:pointer;
   }
@@ -151,7 +154,11 @@
   .chk-all{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;user-select:none}
   .chk-all input{accent-color:#1D4ED8;width:14px;height:14px}
   .broadcast-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
-  .hint-small{font-size:11px;color:var(--muted);margin-top:8px;min-height:14px}
+  .hint-small{font-size:11px;color:var(--muted);margin-top:8px;min-height:14px;line-height:1.5}
+  .hint-small.is-ok{color:var(--green-ink);font-weight:700}
+  .hint-small.is-error{color:var(--red-ink);font-weight:700}
+  .btn-ghost-ok:disabled,.btn-ghost-danger:disabled{opacity:.6;cursor:default}
+  .ap-actions .btn-ghost-ok:focus-visible,.ap-actions .btn-ghost-danger:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
   .broadcast-side{border-left:1px solid var(--border-separator);padding-left:18px;min-width:0}
   .side-title{font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
   .progress-list,.reply-list{display:flex;flex-direction:column;gap:6px;max-height:150px;overflow-y:auto}
@@ -392,6 +399,7 @@
       <div id="approvalCenterList" class="approval-center-list">
         <div class="empty-state">Belum ada data approval pending. Klik <b>Muat ulang</b> atau buka akun.</div>
       </div>
+      <div class="hint-small" id="approvalCenterMsg"></div>
     </section>
 
     <section class="bento-card b12" id="broadcastCard">
@@ -723,6 +731,7 @@
       html += '</div>';
     });
     host.innerHTML = html;
+    if (typeof apSyncPendingButtons === 'function') apSyncPendingButtons(host);
   }
   window.onPendingApprovals = function (list) {
     window.__pendingApprovals = Array.isArray(list) ? list : [];
@@ -731,9 +740,51 @@
 
   /* Broadcast */
   if (!window.__bcast) {
-    window.__bcast = { activeId: null, targetIds: [], progress: {}, replies: [], sending: false, sel: {} };
+    window.__bcast = { activeId: null, lastDoneId: null, targetIds: [], progress: {}, replies: [], sending: false, sel: {}, timer: null };
   }
   function getBcast() { return window.__bcast; }
+  var BCAST_IDLE_TIMEOUT_MS = 120000;
+  function bcastSetMsg(text, kind) {
+    var msgEl = document.getElementById('broadcastMsg');
+    if (!msgEl) return;
+    msgEl.textContent = text || '';
+    msgEl.className = 'hint-small' + (kind === 'error' ? ' is-error' : (kind === 'ok' ? ' is-ok' : ''));
+  }
+  function bcastClearWatchdog() {
+    var b = getBcast();
+    if (b.timer) { clearTimeout(b.timer); b.timer = null; }
+  }
+  function bcastArmWatchdog(bid) {
+    var b = getBcast();
+    bcastClearWatchdog();
+    b.timer = setTimeout(function () {
+      var cur = getBcast();
+      cur.timer = null;
+      if (cur.activeId !== bid || !cur.sending) return;
+      cur.sending = false;
+      cur.activeId = null;
+      bcastSetMsg('Gagal: proses broadcast tidak mengirim kabar selama 2 menit. Tombol diaktifkan lagi; progres yang sudah ada dipertahankan.', 'error');
+      renderBroadcastResults();
+    }, BCAST_IDLE_TIMEOUT_MS);
+  }
+  function bcastCounts(b) {
+    var c = { sent: 0, skipped: 0, failed: 0, pending: 0, total: b.targetIds.length };
+    b.targetIds.forEach(function (id) {
+      var p = b.progress[id];
+      if (p && p.status === 'sent') c.sent++;
+      else if (p && p.status === 'skipped') c.skipped++;
+      else if (p && p.status === 'failed') c.failed++;
+      else c.pending++;
+    });
+    return c;
+  }
+  function bcastAccepts(p) {
+    if (!p || !p.broadcastId) return true;
+    var b = getBcast();
+    if (b.activeId) return p.broadcastId === b.activeId;
+    if (b.lastDoneId) return p.broadcastId === b.lastDoneId;
+    return true;
+  }
   function selIds() {
     var b = getBcast();
     var list = (window.__lastState && window.__lastState.accounts) || [];
@@ -801,28 +852,54 @@
       }
     }
     var btn = document.getElementById('broadcastSendBtn');
-    if (btn) btn.disabled = !!b.sending;
+    if (btn) {
+      btn.disabled = !!b.sending;
+      btn.classList.toggle('is-busy', !!b.sending);
+      btn.textContent = b.sending ? 'Mengirim…' : 'Kirim ke akun terpilih';
+      btn.setAttribute('aria-busy', b.sending ? 'true' : 'false');
+    }
   }
   function renderBroadcast() {
     renderBroadcastAccounts();
     renderBroadcastResults();
   }
   window.onBroadcastProgress = function (p) {
-    if (!p) return;
+    if (!p || !bcastAccepts(p)) return;
     var b = getBcast();
-    if (p.broadcastId && b.activeId && p.broadcastId !== b.activeId) return;
+    if (p.broadcastId && b.sending && b.activeId === p.broadcastId) bcastArmWatchdog(p.broadcastId);
     if (p.accountId) {
       b.progress[p.accountId] = { status: p.status || 'queued', detail: p.detail || '' };
-      var all = b.targetIds.length > 0 && b.targetIds.every(function (id) { return !!b.progress[id]; });
-      if (all) b.sending = false;
+    }
+    if (b.sending) {
+      var c = bcastCounts(b);
+      var done = c.sent + c.skipped + c.failed;
+      bcastSetMsg('Mengirim… ' + done + '/' + c.total + ' akun selesai', '');
     }
     renderBroadcastResults();
   };
   window.onBroadcastReply = function (r) {
-    if (!r) return;
+    if (!r || !bcastAccepts(r)) return;
     var b = getBcast();
-    if (r.broadcastId && b.activeId && r.broadcastId !== b.activeId) return;
     b.replies.push({ accountId: r.accountId, messageIds: r.messageIds || [] });
+    renderBroadcastResults();
+  };
+  window.onBroadcastDone = function (p) {
+    if (!p) p = {};
+    var b = getBcast();
+    if (p.broadcastId && b.activeId && p.broadcastId !== b.activeId) return;
+    if (p.broadcastId && !b.activeId && b.lastDoneId === p.broadcastId) return;
+    bcastClearWatchdog();
+    if (b.targetIds.length) {
+      b.targetIds.forEach(function (id) {
+        if (!b.progress[id]) b.progress[id] = { status: 'failed', detail: 'Tidak ada laporan dari proses broadcast' };
+      });
+    }
+    b.sending = false;
+    b.lastDoneId = p.broadcastId || b.activeId || b.lastDoneId;
+    if (!p.broadcastId || b.activeId === p.broadcastId) b.activeId = null;
+    var c = bcastCounts(b);
+    bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.',
+      c.failed > 0 ? 'error' : 'ok');
     renderBroadcastResults();
   };
 
@@ -887,6 +964,7 @@
       var el = document.createElement('button');
       el.type = 'button';
       el.className = 'acc';
+      el.setAttribute('data-account-id', a.id);
       el.innerHTML =
         '<div class="acc-top">' +
           '<div class="dot" style="background:' + esc(a.color) + '">' + esc(initial) + '</div>' +
@@ -914,6 +992,12 @@
         sb.disabled = true;
         sb.textContent = 'Memperbarui…';
         send({ type: 'scrape_settings', accountId: a.id });
+        setTimeout(function () {
+          if (sb.isConnected && sb.disabled) {
+            sb.disabled = false;
+            sb.textContent = '\u21bb Perbarui kuota';
+          }
+        }, 25000);
       };
       box.appendChild(el);
     });
@@ -975,16 +1059,193 @@
   }
   var apRefresh = document.getElementById('approvalRefreshBtn');
   if (apRefresh) apRefresh.onclick = function () { send({ type: 'get_pending_approvals' }); };
+  /* Pusat persetujuan: tombol Setujui/Tolak harus selalu punya jalan kembali. */
+  if (!window.__apPending) window.__apPending = {};
+  if (!window.__apHandledReq) window.__apHandledReq = {};
+  var AP_PENDING_TIMEOUT_MS = 15000;
+  function apPendingKey(accId, idx, decision) { return String(accId) + '|' + Number(idx) + '|' + String(decision); }
+  function apPendingList() {
+    return Object.keys(window.__apPending).map(function (k) { return window.__apPending[k]; });
+  }
+  function apFindPendingForItem(accId, idx) {
+    var list = apPendingList();
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].accountId) === String(accId) && Number(list[i].index) === Number(idx)) return list[i];
+    }
+    return null;
+  }
+  function apFindPendingResult(r) {
+    var accId = String(r.accountId != null ? r.accountId : (r.id != null ? r.id : ''));
+    var idx = (typeof r.index === 'number') ? r.index : parseInt(r.index, 10);
+    if (isNaN(idx)) idx = 0;
+    var decision = r.decision || '';
+    var reqId = r.requestId || '';
+    var list = apPendingList();
+    if (reqId) {
+      for (var i = 0; i < list.length; i++) if (list[i].requestId === reqId) return list[i];
+    }
+    var key = apPendingKey(accId, idx, decision);
+    if (window.__apPending[key]) return window.__apPending[key];
+    for (var j = 0; j < list.length; j++) {
+      if (String(list[j].accountId) === accId && Number(list[j].index) === idx) return list[j];
+    }
+    return null;
+  }
+  function apSetMsg(text, kind) {
+    var m = document.getElementById('approvalCenterMsg');
+    if (!m) return;
+    m.textContent = text || '';
+    m.className = 'hint-small' + (kind === 'error' ? ' is-error' : (kind === 'ok' ? ' is-ok' : ''));
+  }
+  function apSetAccountBadge(accId, statusCls, decision, detail) {
+    var st = statusCls === 'acted' ? 'acted' : 'blocked';
+    var label = st === 'acted' ? 'Berjalan' : 'Ditahan';
+    var action = st === 'acted'
+      ? (decision === 'deny' ? 'Tolak manual' : 'Setujui manual')
+      : ('Gagal: ' + (detail || 'tidak diketahui')).slice(0, 80);
+    var nowSec = Math.floor(Date.now() / 1000);
+    var list = (window.__lastState && window.__lastState.accounts) || [];
+    list.forEach(function (a) {
+      if (String(a.id) !== String(accId)) return;
+      a.approval_status = st;
+      a.approval_last_at = nowSec;
+      a.approval_last_action = action;
+    });
+    var cards = document.querySelectorAll('#accounts .acc');
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute('data-account-id') !== String(accId)) continue;
+      var badge = cards[i].querySelector('.approval-badge');
+      if (badge) {
+        badge.className = 'approval-badge st-' + st;
+        badge.innerHTML = '<i></i>' + label;
+      }
+      var meta = cards[i].querySelector('.approval-meta');
+      var metaText = 'approve terakhir ' + fmtClock(nowSec) + ' \u2022 ' + action;
+      if (meta) {
+        meta.textContent = metaText;
+        meta.title = metaText;
+      } else if (badge && badge.parentNode) {
+        var span = document.createElement('span');
+        span.className = 'approval-meta';
+        span.textContent = metaText;
+        span.title = metaText;
+        badge.parentNode.appendChild(span);
+      }
+      break;
+    }
+  }
+  function apRestoreButton(btn) {
+    if (!btn || !btn.isConnected) return;
+    btn.disabled = false;
+    if (btn.getAttribute('data-ap-label')) btn.textContent = btn.getAttribute('data-ap-label');
+    btn.removeAttribute('data-ap-req');
+  }
+  function apRestoreSiblings(entry) {
+    (entry.siblings || []).forEach(function (b) {
+      if (b && b.isConnected) b.disabled = false;
+    });
+    entry.siblings = [];
+  }
+  function apSyncPendingButtons(host) {
+    if (!host) return;
+    var list = apPendingList();
+    if (!list.length) return;
+    var btns = host.querySelectorAll('[data-ap-action]');
+    list.forEach(function (e) {
+      var matched = [];
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        if (String(b.getAttribute('data-ap-account')) === String(e.accountId) &&
+            Number(b.getAttribute('data-ap-index')) === Number(e.index)) matched.push(b);
+      }
+      e.btn = null;
+      e.siblings = [];
+      if (!matched.length) return;
+      for (var j = 0; j < matched.length; j++) {
+        var b2 = matched[j];
+        if (!b2.getAttribute('data-ap-label')) b2.setAttribute('data-ap-label', b2.textContent);
+        b2.disabled = true;
+        if (b2.getAttribute('data-ap-action') === e.decision) {
+          b2.setAttribute('data-ap-req', e.requestId);
+          b2.textContent = 'Terkirim\u2026';
+          e.btn = b2;
+        } else {
+          e.siblings.push(b2);
+        }
+      }
+    });
+  }
+  function apDropPending(entry) {
+    if (!entry) return;
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    if (window.__apPending[entry.key] === entry) delete window.__apPending[entry.key];
+  }
+  function apFinishPending(entry, ok, failDetail) {
+    if (!entry) return;
+    apDropPending(entry);
+    apRestoreButton(entry.btn);
+    apRestoreSiblings(entry);
+    entry.btn = null;
+    if (ok) {
+      if (entry.decision === 'deny') {
+        apSetAccountBadge(entry.accountId, 'blocked', 'deny');
+        apSetMsg('Berhasil: permintaan ditolak.', 'ok');
+      } else {
+        apSetAccountBadge(entry.accountId, 'acted', 'approve');
+        apSetMsg('Berhasil: permintaan disetujui. Badge akun menjadi Berjalan.', 'ok');
+      }
+      setTimeout(function () { send({ type: 'get_pending_approvals' }); }, 300);
+    } else {
+      var why = failDetail || entry.detail || 'tidak diketahui';
+      apSetAccountBadge(entry.accountId, 'blocked', entry.decision, why);
+      apSetMsg('Gagal: ' + why, 'error');
+    }
+    renderApprovalCenter();
+  }
   var apList = document.getElementById('approvalCenterList');
   if (apList) apList.onclick = function (ev) {
     var t = ev.target && ev.target.closest ? ev.target.closest('[data-ap-action]') : null;
-    if (!t) return;
-    var accId = t.getAttribute('data-ap-account');
+    if (!t || t.disabled) return;
+    var accId = t.getAttribute('data-ap-account') || '';
     var idx = parseInt(t.getAttribute('data-ap-index'), 10) || 0;
     var decision = t.getAttribute('data-ap-action');
-    send({ type: 'approval_action', accountId: accId, index: idx, decision: decision });
+    if (decision !== 'approve' && decision !== 'deny') return;
+    if (apFindPendingForItem(accId, idx)) return;
+    if (!t.getAttribute('data-ap-label')) t.setAttribute('data-ap-label', t.textContent);
+    var reqId = 'ap-' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
+    var key = apPendingKey(accId, idx, decision);
+    var entry = { key: key, accountId: accId, index: idx, decision: decision, requestId: reqId, btn: t, siblings: [], timer: null };
+    window.__apPending[key] = entry;
+    t.setAttribute('data-ap-req', reqId);
+    if (t.parentNode) {
+      var sib = t.parentNode.querySelectorAll('[data-ap-action]');
+      for (var i = 0; i < sib.length; i++) {
+        if (sib[i] !== t) { sib[i].disabled = true; entry.siblings.push(sib[i]); }
+      }
+    }
     t.disabled = true;
-    t.textContent = 'Terkirim…';
+    t.textContent = 'Terkirim\u2026';
+    apSetMsg('Mengirim keputusan ke akun\u2026', '');
+    send({ type: 'approval_action', accountId: accId, index: idx, decision: decision, requestId: reqId });
+    entry.timer = setTimeout(function () {
+      entry.timer = null;
+      if (window.__apPending[key] !== entry) return;
+      apFinishPending(entry, false, 'waktu habis menunggu jawaban (15 detik)');
+    }, AP_PENDING_TIMEOUT_MS);
+  };
+  window.onApprovalActionResult = function (r) {
+    if (!r) return;
+    var reqId = r.requestId || '';
+    if (reqId && window.__apHandledReq[reqId]) return;
+    var entry = apFindPendingResult(r);
+    var ok = r.status === 'ok';
+    if (reqId) window.__apHandledReq[reqId] = true;
+    if (!entry) {
+      if (ok) apSetMsg(r.decision === 'deny' ? 'Berhasil: permintaan ditolak.' : 'Berhasil: permintaan disetujui.', 'ok');
+      else apSetMsg('Gagal: ' + (r.detail || r.status || 'tidak diketahui'), 'error');
+      return;
+    }
+    apFinishPending(entry, ok, ok ? '' : (r.detail || r.status || 'tidak diketahui'));
   };
 
   var bcHost = document.getElementById('broadcastAccounts');
@@ -1005,23 +1266,20 @@
   var bcSend = document.getElementById('broadcastSendBtn');
   if (bcSend) bcSend.onclick = function () {
     var ta = document.getElementById('broadcastText');
-    var msgEl = document.getElementById('broadcastMsg');
     var text = ta ? ta.value.trim() : '';
     var ids = selIds();
-    if (!text) { if (msgEl) msgEl.textContent = 'Tulis pesan dulu sebelum mengirim.'; return; }
-    if (!ids.length) { if (msgEl) msgEl.textContent = 'Pilih minimal satu akun tujuan.'; return; }
     var b = getBcast();
+    if (b.sending) return;
+    if (!text) { bcastSetMsg('Tulis pesan dulu sebelum mengirim.', 'error'); return; }
+    if (!ids.length) { bcastSetMsg('Pilih minimal satu akun tujuan.', 'error'); return; }
+    bcastClearWatchdog();
     var bid = 'b' + Date.now();
-    b.activeId = bid; b.targetIds = ids; b.progress = {}; b.replies = []; b.sending = true;
-    send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids });
-    if (msgEl) msgEl.textContent = 'Mengirim ke ' + ids.length + ' akun…';
+    b.activeId = bid; b.lastDoneId = null; b.targetIds = ids.slice(); b.progress = {}; b.replies = [];
+    b.sending = true;
+    bcastSetMsg('Mengirim ke ' + ids.length + ' akun… 0/' + ids.length + ' akun selesai', '');
     renderBroadcastResults();
-    setTimeout(function () {
-      if (getBcast().activeId === bid && getBcast().sending) {
-        getBcast().sending = false;
-        renderBroadcastResults();
-      }
-    }, 20000);
+    bcastArmWatchdog(bid);
+    send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids });
   };
 
   send({ type: 'ready' });
