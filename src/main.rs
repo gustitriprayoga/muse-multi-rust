@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 #[allow(unused_imports)]
 use tao::dpi::LogicalPosition;
@@ -584,115 +584,566 @@ const DETECTION_JS: &str = r##"
   }
 
 
-  var settingsAttempts = 0;
-  var settingsDiagSent = false;
-  var extraProbeDone = false;
-  function reportSettingsDiag(phase) {
-    if (settingsDiagSent) return;
-    try {
-      var areas = document.querySelectorAll("[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
-      if (!areas.length) return;
-      var allow = /^(general|usage|umum|penggunaan|additional tokens|token tambahan|billing|subscription|profile|account|appearance|notifications|privacy|security|data controls|connected accounts|language|about|pengaturan|profil|akun|tagihan|langganan)$/i;
-      var titles = [];
-      var area = areas[0];
-      var nodes = area.querySelectorAll ? area.querySelectorAll(
-        "h1,h2,h3,h4,[role='heading'],button,[role='tab'],[role='menuitem'],summary") : [];
-      for (var i = 0; i < nodes.length && i < 200; i++) {
-        var t = String(nodes[i].innerText || nodes[i].textContent || "").trim().replace(/\s+/g, " ");
-        if (t && t.length <= 40 && allow.test(t) && titles.indexOf(t) < 0) titles.push(t);
-      }
-      var bodyText = String(area.innerText || "").slice(0, 40000);
-      settingsDiagSent = true;
-      window.ipc.postMessage(JSON.stringify({ type: "settings_diag", id: ACCOUNT_ID,
-        phase: phase || "", titles: titles.slice(0, 20),
-        extra_section: /additional tokens|token tambahan/i.test(bodyText),
-        elements: nodes.length,
-        scroll_height: area.scrollHeight || 0, client_height: area.clientHeight || 0 }));
-    } catch (e) {}
+  function settingsSleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
-  function scrollSettingsToSections() {
-    try {
-      var areas = document.querySelectorAll("[role='dialog'], [class*='settings' i], [data-testid*='settings' i]");
-      for (var i = 0; i < areas.length; i++) {
-        var a = areas[i];
-        if (a.scrollHeight > a.clientHeight) a.scrollTop = a.scrollHeight;
-      }
-      var els = document.querySelectorAll("h1,h2,h3,h4,[role='heading'],button,[role='tab'],summary");
-      for (var j = 0; j < els.length && j < 600; j++) {
-        var t = String(els[j].innerText || "").trim();
-        if (/^additional tokens$|^token tambahan$/i.test(t) && els[j].scrollIntoView) {
-          els[j].scrollIntoView({ block: "center" });
-          break;
+  // __SETTINGS_PARSER_START__
+  function settingsLines(raw) {
+    return String(raw || "").replace(/\r/g, "").split("\n")
+      .map(function (l) { return l.replace(/\s+/g, " ").trim(); })
+      .filter(Boolean);
+  }
+  function parseTokenAmount(raw) {
+    if (typeof raw === "number") {
+      return isFinite(raw) && raw >= 0 ? Math.round(raw) : -1;
+    }
+    var s = String(raw || "").trim().replace(/\s+/g, "");
+    var m = s.match(/^(\d[\d.,]*)([kKmMbBtT])?$/);
+    if (!m) return -1;
+    var num = m[1];
+    var suf = (m[2] || "").toUpperCase();
+    var mult = suf === "K" ? 1000 : suf === "M" ? 1000000 : suf === "B" ? 1000000000 : suf === "T" ? 1000000000000 : 1;
+    var val;
+    var hasComma = num.indexOf(",") >= 0, hasDot = num.indexOf(".") >= 0;
+    if (hasComma && hasDot) {
+      var decSep = num.lastIndexOf(",") > num.lastIndexOf(".") ? "," : ".";
+      var thouSep = decSep === "," ? "." : ",";
+      val = parseFloat(num.split(thouSep).join("").replace(decSep, "."));
+    } else if (suf && (hasComma || hasDot)) {
+      var sep = hasComma ? "," : ".";
+      var parts = num.split(sep);
+      if (parts.length === 2 && parts[1].length <= 2) val = parseFloat(parts[0] + "." + parts[1]);
+      else val = parseFloat(num.split(sep).join(""));
+    } else {
+      val = parseFloat(num.replace(/,/g, ""));
+    }
+    if (!isFinite(val)) return -1;
+    return Math.round(val * mult);
+  }
+  function parsePercentValue(raw) {
+    var v = parseFloat(String(raw || "").replace(",", "."));
+    return isFinite(v) ? Math.max(0, Math.min(100, v)) : -1;
+  }
+  function parseDeviceSummary(text) {
+    var lines = settingsLines(text);
+    var out = { count: 0, other: "" };
+    if (!lines.length) return out;
+    var others = [];
+    var skip = /^(phones\s*&\s*computers|devices|browsers?|active sessions?|this device)$/i;
+    var statusRe = /^(Active|Just now|\d+\s*(?:s|m|h|d|w)\s*ago|Kemarin|\d+\s*menit lalu|\d+\s*jam lalu|\d+\s*hari lalu)(?:\s*[·•|-]\s*(.+))?$/i;
+    var inlineRe = /^(.+?)\s*\(\s*(Active|Just now|\d+\s*(?:s|m|h|d|w)\s*ago|Kemarin|\d+\s*menit lalu|\d+\s*jam lalu|\d+\s*hari lalu)\s*[·•|-]\s*([^)]+)\)\s*$/i;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var nm = "", status = "", rest = "";
+      var im = line.match(inlineRe);
+      if (im) {
+        nm = im[1].trim(); status = im[2].trim(); rest = im[3].trim();
+      } else {
+        var sm = line.match(statusRe);
+        if (!sm) continue;
+        status = sm[1].trim();
+        rest = (sm[2] || "").trim();
+        var prev = i > 0 ? lines[i - 1] : "";
+        if (prev && !skip.test(prev) && !statusRe.test(prev) && !/^(.+?)\s*\(/.test(prev) &&
+            !/^(available|connected|featured|general|devices|connectors|wallet|secure store|messaging channels)$/i.test(prev) &&
+            !/\bon\s+(Windows|macOS|Linux|Android|iOS|Chrome|Edge|Safari|Firefox)\b/i.test(prev)) {
+          nm = prev;
         }
       }
-      try { window.dispatchEvent(new Event("scroll")); } catch (e) {}
-    } catch (e) {}
+      if (!nm && !/^(Active|Just now|\d+\s*[smhdw]\s*ago)/i.test(status)) continue;
+      out.count++;
+      var active = /^(Active|Just now)/i.test(status);
+      if (!active) {
+        var timePart = rest ? (status + " · " + rest) : status;
+        var shortTime = status;
+        var label = (nm ? nm + " · " : "") + shortTime;
+        if (others.indexOf(label) < 0) others.push(label);
+      }
+    }
+    out.other = others.join(", ").slice(0, 160);
+    return out;
   }
-  function findClickable(pattern) {
-    var els = document.querySelectorAll("button, [role='button'], a");
+  function parseSettingsSnapshots(snap) {
+    snap = snap || {};
+    var general = snap.general || "";
+    var lines = settingsLines(general);
+    var text = lines.join("\n");
+    var res = {
+      plan_name: "", usage_percent: -1, usage_reset_text: "",
+      additional_tokens_percent: -1, additional_tokens_left_text: "",
+      additional_tokens_left_value: -1,
+      devices_count: -1, other_devices_text: "",
+      whatsapp_connected: false, connectors_connected_count: -1,
+      wallet_methods_count: -1, secure_store_count: -1
+    };
+    // Plan
+    var pm = text.match(/\b((?:free|pro|plus|premium|team|business|enterprise|starter|basic|hobby|trial)\s+plan)\b/i);
+    if (pm) {
+      res.plan_name = pm[1].replace(/\s+/g, " ").trim();
+      res.plan_name = res.plan_name.charAt(0).toUpperCase() + res.plan_name.slice(1).toLowerCase();
+    }
+    // Reset text
+    var rm = text.match(/Weekly limit resets on\s+[^\n]{1,60}/i) || text.match(/\b(?:resets?|reset)\s+on\s+[^\n]{1,60}/i);
+    if (rm) res.usage_reset_text = rm[0].replace(/\s+/g, " ").trim().slice(0, 80);
+    // Usage block
+    var usageIdx = -1, extraIdx = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (usageIdx < 0 && /^usage$/i.test(lines[i])) usageIdx = i;
+      if (extraIdx < 0 && /^additional tokens$/i.test(lines[i])) extraIdx = i;
+    }
+    var usageLines = [];
+    if (usageIdx >= 0) {
+      var usageEnd = extraIdx > usageIdx ? extraIdx : lines.length;
+      usageLines = lines.slice(usageIdx + 1, usageEnd);
+    } else if (extraIdx > 0) {
+      usageLines = lines.slice(0, extraIdx);
+    } else {
+      usageLines = lines.slice();
+    }
+    var utext = usageLines.join("\n");
+    var um = utext.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|terpakai|digunakan)/i);
+    if (um) res.usage_percent = parsePercentValue(um[1]);
+    if (res.usage_percent < 0) {
+      um = utext.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:remaining|left|tersisa|sisa)/i);
+      if (um) res.usage_percent = parsePercentValue(100 - parseFloat(um[1].replace(",", ".")));
+    }
+    if (res.usage_percent < 0) {
+      um = utext.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
+      if (um) res.usage_percent = parsePercentValue(um[1]);
+    }
+    // Additional tokens block
+    var extraText = "";
+    if (extraIdx >= 0) {
+      extraText = lines.slice(extraIdx + 1, Math.min(lines.length, extraIdx + 14)).join("\n");
+    } else {
+      var em = general.match(/Additional tokens[\s\S]{0,320}/i);
+      if (em) extraText = em[0];
+    }
+    if (extraText) {
+      var ep = extraText.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|terpakai|digunakan)?/i);
+      if (ep) res.additional_tokens_percent = parsePercentValue(ep[1]);
+      var lm = extraText.match(/(\d[\d.,]*\s*[kKmMbBtT]?)\s*(?:tokens?|token)?\s*(?:left|remaining|tersisa|sisa)/i) ||
+               extraText.match(/(\d[\d.,]*\s*[kKmMbBtT]?)\s+tokens?\b/i);
+      if (lm) {
+        res.additional_tokens_left_text = lm[1].replace(/\s+/g, "");
+        res.additional_tokens_left_value = parseTokenAmount(lm[1]);
+      }
+    }
+    // Devices
+    if (snap.devices) {
+      var dv = parseDeviceSummary(snap.devices);
+      res.devices_count = dv.count;
+      res.other_devices_text = dv.other;
+    }
+    // Messaging channels: WhatsApp
+    if (snap.messaging !== undefined) {
+      var ml = settingsLines(snap.messaging);
+      for (var mi = 0; mi < ml.length; mi++) {
+        if (!/whatsapp/i.test(ml[mi])) continue;
+        var around = ml.slice(mi, Math.min(ml.length, mi + 4)).join(" ");
+        var neg = /whatsapp[^.\n]{0,50}(not connected|disconnected|belum terhubung|tidak terhubung)|(not connected|disconnected|belum terhubung|tidak terhubung)[^.\n]{0,30}whatsapp/i.test(around);
+        if (!neg && /whatsapp[\s\S]{0,80}?\b(connected|terhubung)\b/i.test(around)) res.whatsapp_connected = true;
+        break;
+      }
+    }
+    // Connectors connected count
+    if (snap.connectors !== undefined && settingsLines(snap.connectors).length) {
+      var cl = settingsLines(snap.connectors);
+      var ci = -1;
+      for (var c = 0; c < cl.length; c++) if (/^connected$/i.test(cl[c])) { ci = c; break; }
+      var count = 0;
+      if (ci >= 0) {
+        var stop = /^(available|featured|all|browse|discover|connectors?|available connectors)$/i;
+        var action = /^(connect|disconnect|manage|settings?|view|see all|show all|remove|add)$/i;
+        var started = false;
+        for (var k = ci + 1; k < cl.length; k++) {
+          var l2 = cl[k];
+          if (/^(available|featured)$/i.test(l2) && !started) continue;
+          if (stop.test(l2) && started) break;
+          if (stop.test(l2)) { started = false; continue; }
+          if (action.test(l2) || /^\d+$/.test(l2)) continue;
+          started = true;
+          if (l2.length <= 50 && !/%/.test(l2)) count++;
+        }
+      }
+      if (count === 0) {
+        for (var q = 1; q < cl.length; q++) {
+          if (/^connected$/i.test(cl[q]) && !/^(available|featured)$/i.test(cl[q - 1]) && cl[q - 1].length <= 40) count++;
+        }
+      }
+      res.connectors_connected_count = count;
+    }
+    // Wallet payment methods
+    if (snap.wallet !== undefined && settingsLines(snap.wallet).length) {
+      var wl = settingsLines(snap.wallet);
+      var ws = -1, we = wl.length;
+      for (var w = 0; w < wl.length; w++) {
+        if (/^payment methods\b/i.test(wl[w])) {
+          ws = w;
+          var nm2 = wl[w].match(/\((\d+)\)/);
+          if (nm2) { res.wallet_methods_count = parseInt(nm2[1], 10); break; }
+        } else if (ws >= 0 && /^(purchase history|preapproved purchases)\b/i.test(wl[w])) { we = w; break; }
+      }
+      if (res.wallet_methods_count < 0 && ws >= 0) {
+        var wc = 0;
+        var waction = /^(add|add payment method|manage|edit|remove|default|set as default|payment methods?|purchase history|preapproved purchases|wallet)$/i;
+        for (var x = ws + 1; x < we; x++) {
+          if (waction.test(wl[x]) || wl[x].length > 60) continue;
+          wc++;
+        }
+        res.wallet_methods_count = wc;
+      }
+    }
+    // Secure store count (masked emails / bullets only; raw text never leaves page)
+    if (snap.secure !== undefined && settingsLines(snap.secure).length) {
+      var sl = settingsLines(snap.secure);
+      var sc = 0;
+      if (/(no (saved )?(passwords?|items?|logins?)|belum ada|kosong)/i.test(sl.join("\n"))) sc = 0;
+      else {
+        for (var s = 0; s < sl.length; s++) {
+          if (/[A-Za-z0-9*•·._%+-]+@[A-Za-z0-9.-]+/.test(sl[s]) || /[•*·]{3,}/.test(sl[s])) sc++;
+        }
+      }
+      res.secure_store_count = sc;
+    }
+    return res;
+  }
+  // __SETTINGS_PARSER_END__
+
+  function settingsVisible(el) {
+    if (!el || el.isConnected === false || el.disabled) return false;
+    var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
+    return el.offsetParent !== null && r.width > 0 && r.height > 0;
+  }
+  function settingsButtonText(el) {
+    return String((el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "")).trim().replace(/\s+/g, " ");
+  }
+  function settingsFindDialog() {
+    var ds = document.querySelectorAll('[role="dialog"]');
+    for (var i = 0; i < ds.length; i++) if (settingsVisible(ds[i])) return ds[i];
+    return null;
+  }
+  function settingsClickDialogTab(dialog, re) {
+    var els = dialog.querySelectorAll('button, [role="tab"], [role="menuitem"], a');
     for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      var label = (el.getAttribute("aria-label") || "") + " " +
-                  (el.getAttribute("title") || "") + " " +
-                  (el.innerText || "").trim().slice(0, 60);
-      if (pattern.test(label)) return el;
+      var t = settingsButtonText(els[i]);
+      if (re.test(t) && settingsVisible(els[i])) { els[i].click(); return true; }
+    }
+    return false;
+  }
+  async function settingsWaitFor(fn, ms) {
+    var end = Date.now() + ms;
+    while (Date.now() < end) {
+      var v = fn();
+      if (v) return v;
+      await settingsSleep(120);
     }
     return null;
   }
-  function buttonLabels() {
-    var out = [];
-    document.querySelectorAll("button, [role='button']").forEach(function (el) {
-      var label = ((el.getAttribute("aria-label") || el.getAttribute("title") ||
-        (el.innerText || "").trim().slice(0, 40)) || "").trim();
-      if (label && /setting|menu|profile|account|usage|general|upgrade|subscription|pengaturan|akun|profil|umum/i.test(label)
-          && out.indexOf(label) < 0) out.push(label);
-    });
-    return out.slice(0, 30);
-  }
-  function tryOpenSettings() {
-    if (settingsAttempts >= 8) return;
-    // Jangan buka Settings saat kartu approval tampil atau auto-approve aktif,
-    // supaya klik otomatis tidak bertabrakan dengan panel Settings.
-    if (AA_ENABLED && document.querySelector(
-          '[data-hatch-approval-primary-action="true"], [role="menuitem"]')) return;
-    if (netUsage.used >= 0 && (netIdentity.name || netIdentity.username)) {
-      if (netUsage.extra || extraProbeDone) return;
-    }
+  var settingsScraping = false;
+  var settingsLastAttempt = 0;
+  async function settingsScrapeNow(force) {
+    if (settingsScraping) return;
+    if (!force && Date.now() - settingsLastAttempt < 120000) return;
+    if (!/(^|\.)muse\.ai$/.test(location.hostname)) return;
     if (detectStatus(!!(netIdentity.email || netIdentity.username)) !== "login") return;
-    if (netUsage.used >= 0 && !netUsage.extra) extraProbeDone = true;
-    settingsAttempts++;
-    extraDebug.push("buttons=" + buttonLabels().join("~"));
-    var btn = findClickable(/settings|pengaturan/i) ||
-              findClickable(/^(menu|profile|account|profil|akun)$/i);
-    if (!btn) {
-      extraDebug.push("settings-button:not-found#" + settingsAttempts);
-      scan(false); return;
+    if (settingsFindDialog()) return;
+    if (window.__museBroadcastIsBusy && window.__museBroadcastIsBusy()) return;
+    try {
+      if (typeof aaApprovalCards === "function") {
+        var pend = aaApprovalCards();
+        if (pend && pend.length) return;
+      }
+    } catch (e) {}
+    settingsScraping = true;
+    settingsLastAttempt = Date.now();
+    var opened = false;
+    var stage = "open";
+    try {
+      var trigger = null;
+      var btns = document.querySelectorAll("button, [role='button']");
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        if (!settingsVisible(b)) continue;
+        if (b.closest && b.closest('[role="menu"]')) continue;
+        var bt = settingsButtonText(b);
+        if (/^(settings|pengaturan)$/i.test(bt) || /^(settings|pengaturan)$/i.test(b.getAttribute("aria-label") || "")) { trigger = b; break; }
+      }
+      if (!trigger) throw new Error("Tombol Settings tidak ditemukan");
+      trigger.click();
+      var dialog = await settingsWaitFor(settingsFindDialog, 800);
+      if (!dialog) {
+        stage = "open-menu";
+        var mi = await settingsWaitFor(function () {
+          var items = document.querySelectorAll('[role="menuitem"]');
+          for (var j = 0; j < items.length; j++) {
+            if (settingsVisible(items[j]) && /^settings\b/i.test(settingsButtonText(items[j]))) return items[j];
+          }
+          return null;
+        }, 1500);
+        if (!mi) throw new Error("Menu item Settings tidak ditemukan");
+        mi.click();
+        dialog = await settingsWaitFor(settingsFindDialog, 2500);
+      }
+      if (!dialog) throw new Error("Dialog Settings tidak muncul");
+      opened = true;
+      var snap = { general: "", devices: "", connectors: "", wallet: "", secure: "", messaging: "" };
+      // General
+      stage = "general";
+      if (!settingsClickDialogTab(dialog, /^general$/i)) settingsClickDialogTab(dialog, /^(general|umum)$/i);
+      await settingsSleep(600);
+      try {
+        if (dialog.scrollHeight > dialog.clientHeight) dialog.scrollTop = dialog.scrollHeight;
+        var heads = dialog.querySelectorAll("h1,h2,h3,h4,[role='heading'],button,[role='tab'],div,span");
+        for (var h = 0; h < heads.length && h < 500; h++) {
+          if (/^additional tokens$/i.test(settingsButtonText(heads[h])) && heads[h].scrollIntoView) {
+            heads[h].scrollIntoView({ block: "center" });
+            break;
+          }
+        }
+        window.dispatchEvent(new Event("scroll"));
+      } catch (e) {}
+      await settingsSleep(450);
+      snap.general = String(dialog.innerText || dialog.textContent || "").slice(0, 30000);
+      // Devices
+      stage = "devices";
+      if (settingsClickDialogTab(dialog, /^devices$/i)) {
+        await settingsSleep(500);
+        snap.devices = String(dialog.innerText || dialog.textContent || "").slice(0, 20000);
+      }
+      // Messaging channels
+      stage = "messaging";
+      if (settingsClickDialogTab(dialog, /^messaging channels$/i)) {
+        await settingsSleep(500);
+        snap.messaging = String(dialog.innerText || dialog.textContent || "").slice(0, 12000);
+      }
+      // Connectors
+      stage = "connectors";
+      if (settingsClickDialogTab(dialog, /^connectors$/i)) {
+        await settingsSleep(500);
+        snap.connectors = String(dialog.innerText || dialog.textContent || "").slice(0, 20000);
+      }
+      // Wallet
+      stage = "wallet";
+      if (settingsClickDialogTab(dialog, /^wallet$/i)) {
+        await settingsSleep(500);
+        snap.wallet = String(dialog.innerText || dialog.textContent || "").slice(0, 12000);
+      }
+      // Secure store
+      stage = "secure-store";
+      if (settingsClickDialogTab(dialog, /^secure store$/i)) {
+        await settingsSleep(500);
+        snap.secure = String(dialog.innerText || dialog.textContent || "").slice(0, 12000);
+      }
+      var parsed = parseSettingsSnapshots(snap);
+      try {
+        window.ipc.postMessage(JSON.stringify({
+          type: "settings_scrape", id: ACCOUNT_ID,
+          plan_name: parsed.plan_name,
+          usage_percent: parsed.usage_percent >= 0 ? parsed.usage_percent : null,
+          usage_reset_text: parsed.usage_reset_text,
+          additional_tokens_percent: parsed.additional_tokens_percent >= 0 ? parsed.additional_tokens_percent : null,
+          additional_tokens_left_text: parsed.additional_tokens_left_text,
+          additional_tokens_left_value: parsed.additional_tokens_left_value >= 0 ? parsed.additional_tokens_left_value : null,
+          devices_count: parsed.devices_count >= 0 ? parsed.devices_count : null,
+          other_devices_text: parsed.other_devices_text,
+          whatsapp_connected: !!parsed.whatsapp_connected,
+          connectors_connected_count: parsed.connectors_connected_count >= 0 ? parsed.connectors_connected_count : null,
+          wallet_methods_count: parsed.wallet_methods_count >= 0 ? parsed.wallet_methods_count : null,
+          secure_store_count: parsed.secure_store_count >= 0 ? parsed.secure_store_count : null
+        }));
+      } catch (e) {}
+    } catch (e) {
+      try {
+        window.ipc.postMessage(JSON.stringify({ type: "settings_error", id: ACCOUNT_ID,
+          stage: stage, message: String(e && e.message || e).slice(0, 180) }));
+      } catch (e2) {}
+    } finally {
+      if (opened) {
+        try {
+          var opts = { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true };
+          var tgt = document.activeElement || document.body;
+          tgt.dispatchEvent(new KeyboardEvent("keydown", opts));
+          tgt.dispatchEvent(new KeyboardEvent("keyup", opts));
+          document.dispatchEvent(new KeyboardEvent("keydown", opts));
+          document.dispatchEvent(new KeyboardEvent("keyup", opts));
+          if (window.dispatchEvent) window.dispatchEvent(new KeyboardEvent("keydown", opts));
+        } catch (e3) {}
+        await settingsSleep(250);
+        if (settingsFindDialog()) {
+          try {
+            var dlg = settingsFindDialog();
+            var cbs = dlg.querySelectorAll("button");
+            for (var c = 0; c < cbs.length; c++) {
+              var lab = settingsButtonText(cbs[c]);
+              var aria = String(cbs[c].getAttribute("aria-label") || "");
+              if (/^(close|tutup|done|selesai)$/i.test(lab) || /^(close|tutup)$/i.test(aria)) { cbs[c].click(); break; }
+            }
+          } catch (e4) {}
+          await settingsSleep(200);
+          if (settingsFindDialog()) {
+            try {
+              window.ipc.postMessage(JSON.stringify({ type: "settings_error", id: ACCOUNT_ID,
+                stage: "close", message: "Dialog Settings masih terbuka setelah Escape" }));
+            } catch (e5) {}
+          }
+        }
+      }
+      settingsScraping = false;
     }
-    extraDebug.push("settings-button:clicked#" + settingsAttempts);
-    btn.click();
-    setTimeout(function () {
-      var general = findClickable(/general|usage|umum|penggunaan/i);
-      if (general) general.click();
-      setTimeout(function () {
-        // Section seperti "Additional tokens" bisa lazy-load saat di-scroll;
-        // gulir dulu dan beri waktu render sebelum memindai/menutup panel.
-        scrollSettingsToSections();
-        setTimeout(function () {
-          scrollSettingsToSections();
-          setTimeout(function () {
-            reportSettingsDiag("after-scroll");
-            scan(true);
-            // Tutup lagi panel Settings yang kita buka.
-            var close = findClickable(/^(close|tutup|done|selesai)$/i);
-            if (close) close.click();
-            else document.dispatchEvent(new KeyboardEvent("keydown",
-              { key: "Escape", bubbles: true }));
-            setTimeout(function () { scan(false); }, 600);
-          }, 900);
-        }, 700);
-      }, 1200);
-    }, 1000);
   }
+  window.__museMultiScrapeSettings = function (force) {
+    settingsScrapeNow(!!force);
+  };
+  var settingsDueSent = false;
+  function maybeSendSettingsDue() {
+    if (settingsDueSent) return;
+    if (!/(^|\.)muse\.ai$/.test(location.hostname)) return;
+    if (detectStatus(!!(netIdentity.email || netIdentity.username || netIdentity.name)) !== "login") return;
+    settingsDueSent = true;
+    try { window.ipc.postMessage(JSON.stringify({ type: "settings_due", id: ACCOUNT_ID })); } catch (e) {}
+  }
+
+  // Approval center: hanya kartu approval nyata yang belum selesai.
+  function collectApprovalItems() {
+    var items = [];
+    try {
+      if (aaIsLogin()) return items;
+      var cards = aaApprovalCards();
+      for (var i = 0; i < cards.length && i < 20; i++) {
+        var raw = aaScopeText(cards[i]);
+        var clean = String(raw || "").replace(/\s+/g, " ").trim();
+        if (!clean) continue;
+        var parts = String(raw || "").split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
+        var title = (parts[0] || "Approval").slice(0, 100);
+        items.push({ title: title, summary: clean.slice(0, 240) });
+      }
+    } catch (e) {}
+    return items;
+  }
+  window.__musePendingApprovals = function (requestId) {
+    var items = collectApprovalItems();
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "pending_approvals_result",
+        id: ACCOUNT_ID, requestId: String(requestId || ""), items: items }));
+    } catch (e) {}
+  };
+
+  // Broadcast: kirim satu pesan ke composer, klik Send sekali, tunggu balasan.
+  // __BROADCAST_START__
+  var broadcastEpoch = 0;
+  var broadcastDone = {};
+  var broadcastRunning = 0;
+  window.__museBroadcastCancel = function () { broadcastEpoch++; broadcastRunning = 0; };
+  window.__museBroadcastIsBusy = function () { return broadcastRunning > 0; };
+  window.__museBroadcastAccount = async function (bid, accountId, text) {
+    var key = String(bid) + "|" + String(accountId);
+    if (broadcastDone[key]) return;
+    broadcastDone[key] = "running";
+    broadcastRunning++;
+    var epoch = broadcastEpoch;
+    var alive = function () { return epoch === broadcastEpoch; };
+    var progress = function (status, detail) {
+      try {
+        window.ipc.postMessage(JSON.stringify({ type: "broadcast_progress",
+          broadcastId: String(bid), accountId: String(accountId),
+          status: status, detail: String(detail || "").slice(0, 160) }));
+      } catch (e) {}
+    };
+    var sleep = settingsSleep;
+    try {
+      if (!/(^|\.)muse\.ai$/.test(location.hostname)) { broadcastDone[key] = "skipped"; progress("skipped", "Bukan halaman muse.ai"); return; }
+      if (aaIsLogin()) { broadcastDone[key] = "skipped"; progress("skipped", "Belum login"); return; }
+      var ta = document.querySelector('textarea[aria-label="Message"]');
+      if (!ta) {
+        var alt = document.querySelectorAll("textarea");
+        for (var ai = 0; ai < alt.length; ai++) {
+          var al = String(alt[ai].getAttribute("aria-label") || "");
+          if (/message|pesan|chat/i.test(al)) { ta = alt[ai]; break; }
+        }
+      }
+      if (!ta) { broadcastDone[key] = "skipped"; progress("skipped", "Composer tidak ditemukan"); return; }
+      var baseMsg = {}, baseTurns = {};
+      var before = document.querySelectorAll('[data-message-item="true"]');
+      for (var i = 0; i < before.length; i++) {
+        var bmid = before[i].getAttribute("data-message-id") || "";
+        var btid = before[i].getAttribute("data-message-turn-id") || "";
+        if (bmid) baseMsg[bmid] = true;
+        if (btid) baseTurns[btid] = true;
+      }
+      ta.focus();
+      var setter = null;
+      try {
+        var proto = window.HTMLTextAreaElement && HTMLTextAreaElement.prototype;
+        var desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
+        setter = desc && desc.set;
+      } catch (e) {}
+      if (setter) setter.call(ta, text); else ta.value = text;
+      try { ta.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })); }
+      catch (e) { ta.dispatchEvent(new Event("input", { bubbles: true })); }
+      ta.dispatchEvent(new Event("change", { bubbles: true }));
+      var send = null;
+      for (var t = 0; t < 30; t++) {
+        if (!alive()) return;
+        var cands = document.querySelectorAll('button[aria-label="Send"], button[aria-label*="send" i]');
+        send = null;
+        for (var s = 0; s < cands.length; s++) {
+          var c = cands[s];
+          var cr = c.getBoundingClientRect ? c.getBoundingClientRect() : { width: 1, height: 1 };
+          if (c.isConnected !== false && !c.disabled && c.getAttribute("aria-disabled") !== "true" && (cr.width > 0 || cr.height > 0)) { send = c; break; }
+        }
+        if (send) break;
+        await sleep(100);
+      }
+      if (!alive()) return;
+      if (!send) { broadcastDone[key] = "failed"; progress("failed", "Tombol Send tidak aktif"); return; }
+      if (typeof aaClick === "function") aaClick(send); else send.click();
+      broadcastDone[key] = "sent";
+      var userIds = [];
+      var userEnd = Date.now() + 4000;
+      while (Date.now() < userEnd) {
+        if (!alive()) return;
+        var uels = document.querySelectorAll('[data-message-item="true"][data-message-role="user"]');
+        userIds = [];
+        for (var u = 0; u < uels.length; u++) {
+          var umid = uels[u].getAttribute("data-message-id") || "";
+          if (umid && !baseMsg[umid]) userIds.push(umid);
+        }
+        if (userIds.length) break;
+        await sleep(150);
+      }
+      if (!alive()) return;
+      progress("sent", userIds.length ? "Terkirim" : "Terkirim (ID pesan belum terbaca)");
+      var replyEnd = Date.now() + 90000;
+      while (Date.now() < replyEnd) {
+        if (!alive()) return;
+        var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
+        var replyIds = [];
+        for (var a = 0; a < aels.length; a++) {
+          var amid = aels[a].getAttribute("data-message-id") || "";
+          var atid = aels[a].getAttribute("data-message-turn-id") || "";
+          if (!amid || baseMsg[amid]) continue;
+          if (!atid || !baseTurns[atid]) replyIds.push(amid);
+        }
+        if (replyIds.length) {
+          broadcastDone[key] = "done";
+          try {
+            window.ipc.postMessage(JSON.stringify({ type: "broadcast_reply",
+              broadcastId: String(bid), accountId: String(accountId), messageIds: replyIds.slice(0, 10) }));
+          } catch (e) {}
+          return;
+        }
+        await sleep(1000);
+      }
+      if (alive()) { broadcastDone[key] = "timeout"; progress("failed", "Balasan agent tidak terdeteksi dalam 90 detik"); }
+    } catch (e) {
+      broadcastDone[key] = "failed";
+      progress("failed", "Error: " + String(e && e.message || e).slice(0, 120));
+    } finally {
+      broadcastRunning = Math.max(0, broadcastRunning - 1);
+    }
+  };
+  // __BROADCAST_END__
 
   function scan(force) {
     if (!/(^|\.)muse\.ai$/.test(location.hostname)) return;
@@ -725,6 +1176,7 @@ const DETECTION_JS: &str = r##"
       out.usageExtra = usage.extra || "";
       var status = detectStatus(!!(out.name || out.email));
       if (out.name || out.email) foundIdentity = true;
+      if (status === "login") maybeSendSettingsDue();
       var payload = {
         type: "detected", id: ACCOUNT_ID,
         name: out.name || "", email: out.email || "", status: status,
@@ -1053,11 +1505,125 @@ const DETECTION_JS: &str = r##"
 
   window.__museMultiScan = function () { lastSent = ""; scan(true); };
   setTimeout(function () { scan(true); }, 1500);
-  setTimeout(tryOpenSettings, 6000);
-  setInterval(tryOpenSettings, 20000);
   setInterval(function () { scan(false); }, 4000);
 })();
 "##;
+
+fn iso8601_utc(ts: u64) -> String {
+    let days = (ts / 86400) as i64;
+    let secs = ts % 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
+fn settings_scrape_due(acc: &Account) -> bool {
+    acc.settings_scraped_at == 0 || now_unix().saturating_sub(acc.settings_scraped_at) > 6 * 3600
+}
+
+fn apply_settings_scrape(acc: &mut Account, msg: &serde_json::Value) -> bool {
+    let mut changed = false;
+    let plan_name = msg["plan_name"].as_str().unwrap_or("").trim().chars().take(80).collect::<String>();
+    if !plan_name.is_empty() && acc.plan_name != plan_name {
+        acc.plan_name = plan_name.clone();
+        changed = true;
+    }
+    if !plan_name.is_empty() && acc.plan != plan_name {
+        acc.plan = plan_name;
+        changed = true;
+    }
+    let usage = msg["usage_percent"].as_f64().unwrap_or(-1.0);
+    let usage = if (0.0..=100.0).contains(&usage) { usage } else { -1.0 };
+    if (acc.usage_percent - usage).abs() > 0.001 {
+        acc.usage_percent = usage;
+        changed = true;
+    }
+    if usage >= 0.0 && (acc.usage_used_percent - usage).abs() > 0.001 {
+        acc.usage_used_percent = usage;
+        acc.usage_updated_at = now_unix();
+        changed = true;
+    }
+    let reset_text = msg["usage_reset_text"].as_str().unwrap_or("").trim().chars().take(100).collect::<String>();
+    if acc.usage_reset_text != reset_text {
+        acc.usage_reset_text = reset_text.clone();
+        changed = true;
+    }
+    if !reset_text.is_empty() && acc.usage_reset != reset_text {
+        acc.usage_reset = reset_text;
+        changed = true;
+    }
+    let extra_pct = msg["additional_tokens_percent"].as_f64().unwrap_or(-1.0);
+    let extra_pct = if (0.0..=100.0).contains(&extra_pct) { extra_pct } else { -1.0 };
+    if (acc.additional_tokens_percent - extra_pct).abs() > 0.001 {
+        acc.additional_tokens_percent = extra_pct;
+        changed = true;
+    }
+    let left_text = msg["additional_tokens_left_text"].as_str().unwrap_or("").trim().chars().take(40).collect::<String>();
+    if acc.additional_tokens_left_text != left_text {
+        acc.additional_tokens_left_text = left_text.clone();
+        changed = true;
+    }
+    let left_val = msg["additional_tokens_left_value"]
+        .as_i64()
+        .or_else(|| msg["additional_tokens_left_value"].as_f64().map(|v| v.round() as i64))
+        .unwrap_or(-1);
+    let left_val = if left_val >= 0 { left_val } else { -1 };
+    if acc.additional_tokens_left_value != left_val {
+        acc.additional_tokens_left_value = left_val;
+        changed = true;
+    }
+    if !left_text.is_empty() {
+        let extra = if extra_pct >= 0.0 {
+            format!("Token tambahan: {} ({}% used)", left_text, extra_pct)
+        } else {
+            format!("Token tambahan: {}", left_text)
+        };
+        if acc.usage_extra != extra {
+            acc.usage_extra = extra;
+            changed = true;
+        }
+    }
+    let dev = msg["devices_count"].as_i64().unwrap_or(-1);
+    if acc.devices_count != dev {
+        acc.devices_count = dev;
+        changed = true;
+    }
+    let other = msg["other_devices_text"].as_str().unwrap_or("").trim().chars().take(160).collect::<String>();
+    if acc.other_devices_text != other {
+        acc.other_devices_text = other;
+        changed = true;
+    }
+    let wa = msg["whatsapp_connected"].as_bool().unwrap_or(false);
+    if acc.whatsapp_connected != wa {
+        acc.whatsapp_connected = wa;
+        changed = true;
+    }
+    for (key, slot) in [
+        ("connectors_connected_count", &mut acc.connectors_connected_count),
+        ("wallet_methods_count", &mut acc.wallet_methods_count),
+        ("secure_store_count", &mut acc.secure_store_count),
+    ] {
+        let v = msg[key].as_i64().unwrap_or(-1);
+        if *slot != v {
+            *slot = v;
+            changed = true;
+        }
+    }
+    let scraped = msg["scraped_at"].as_u64().unwrap_or_else(now_unix);
+    if acc.settings_scraped_at != scraped {
+        acc.settings_scraped_at = scraped;
+        changed = true;
+    }
+    changed
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Account {
@@ -1116,6 +1682,33 @@ struct Account {
     approval_last_action: String,
     #[serde(default)]
     approval_pending_count: u64,
+    // Data hasil scrape Settings (v0.4.0).
+    #[serde(default)]
+    plan_name: String,
+    #[serde(default = "minus_one")]
+    usage_percent: f64,
+    #[serde(default)]
+    usage_reset_text: String,
+    #[serde(default = "minus_one")]
+    additional_tokens_percent: f64,
+    #[serde(default)]
+    additional_tokens_left_text: String,
+    #[serde(default = "minus_one_i64")]
+    additional_tokens_left_value: i64,
+    #[serde(default)]
+    settings_scraped_at: u64,
+    #[serde(default)]
+    whatsapp_connected: bool,
+    #[serde(default = "minus_one_i64")]
+    connectors_connected_count: i64,
+    #[serde(default = "minus_one_i64")]
+    wallet_methods_count: i64,
+    #[serde(default = "minus_one_i64")]
+    secure_store_count: i64,
+    #[serde(default = "minus_one_i64")]
+    devices_count: i64,
+    #[serde(default)]
+    other_devices_text: String,
 }
 
 fn default_approval_status() -> String {
@@ -1124,6 +1717,10 @@ fn default_approval_status() -> String {
 
 fn minus_one() -> f64 {
     -1.0
+}
+
+fn minus_one_i64() -> i64 {
+    -1
 }
 
 impl Account {
@@ -1155,6 +1752,19 @@ impl Account {
             approval_last_at: 0,
             approval_last_action: String::new(),
             approval_pending_count: 0,
+            plan_name: String::new(),
+            usage_percent: -1.0,
+            usage_reset_text: String::new(),
+            additional_tokens_percent: -1.0,
+            additional_tokens_left_text: String::new(),
+            additional_tokens_left_value: -1,
+            settings_scraped_at: 0,
+            whatsapp_connected: false,
+            connectors_connected_count: -1,
+            wallet_methods_count: -1,
+            secure_store_count: -1,
+            devices_count: -1,
+            other_devices_text: String::new(),
         }
     }
 }
@@ -1920,6 +2530,20 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (size.width, size.height)
 }
 
+struct BroadcastCurrent {
+    account_id: String,
+    stage: String,
+    deadline: u64,
+}
+
+struct BroadcastJob {
+    id: String,
+    text: String,
+    queue: Vec<String>,
+    current: Option<BroadcastCurrent>,
+    next_allowed_at: u64,
+}
+
 struct App {
     window: Window,
     sidebar: Option<WebView>,
@@ -1949,6 +2573,12 @@ struct App {
     proxy_log: Vec<String>,
     /// Penghitung tick event loop untuk memicu scan berkala webview akun.
     scan_tick: u64,
+    last_periodic: std::time::Instant,
+    active_broadcast: Option<BroadcastJob>,
+    broadcast_seq: u64,
+    broadcast_seen: HashSet<String>,
+    pending_approvals: HashMap<String, Vec<serde_json::Value>>,
+    pending_approvals_request: String,
 }
 
 impl App {
@@ -1971,9 +2601,40 @@ impl App {
         }
     }
 
+    fn accounts_json(&self) -> serde_json::Value {
+        let mut val = serde_json::to_value(&self.store.accounts).unwrap_or_else(|_| serde_json::json!([]));
+        if let Some(arr) = val.as_array_mut() {
+            for (i, acc) in self.store.accounts.iter().enumerate() {
+                if let Some(obj) = arr.get_mut(i).and_then(|v| v.as_object_mut()) {
+                    obj.insert("settings_scraped_at".into(), if acc.settings_scraped_at > 0 {
+                        serde_json::json!(iso8601_utc(acc.settings_scraped_at))
+                    } else { serde_json::Value::Null });
+                    obj.insert("usage_percent".into(), if acc.usage_percent >= 0.0 {
+                        serde_json::json!(acc.usage_percent)
+                    } else { serde_json::Value::Null });
+                    obj.insert("additional_tokens_percent".into(), if acc.additional_tokens_percent >= 0.0 {
+                        serde_json::json!(acc.additional_tokens_percent)
+                    } else { serde_json::Value::Null });
+                    obj.insert("additional_tokens_left_value".into(), if acc.additional_tokens_left_value >= 0 {
+                        serde_json::json!(acc.additional_tokens_left_value)
+                    } else { serde_json::Value::Null });
+                    for (key, v) in [
+                        ("devices_count", acc.devices_count),
+                        ("connectors_connected_count", acc.connectors_connected_count),
+                        ("wallet_methods_count", acc.wallet_methods_count),
+                        ("secure_store_count", acc.secure_store_count),
+                    ] {
+                        obj.insert(key.into(), if v >= 0 { serde_json::json!(v) } else { serde_json::Value::Null });
+                    }
+                }
+            }
+        }
+        val
+    }
+
     fn state_json(&self) -> String {
         serde_json::json!({
-            "accounts": self.store.accounts,
+            "accounts": self.accounts_json(),
             "active": self.store.active,
             "mode": if self.show_dashboard { "dashboard" } else { "account" },
             "launch_count": self.store.launch_count,
@@ -2153,6 +2814,8 @@ impl App {
         save_store(&self.dir, &self.store);
         self.show_current();
         self.push_state();
+        // Aturan scrape hemat: akun dibuka -> segarkan data Settings.
+        self.trigger_settings_scrape(Some(&id), true);
     }
 
     fn handle_detected(&mut self, msg: &serde_json::Value) {
@@ -2252,6 +2915,297 @@ impl App {
             let _ = view.evaluate_script(
                 "window.__museMultiScan && window.__museMultiScan();",
             );
+        }
+    }
+
+    fn ui_eval(&self, script: &str) {
+        if let Some(sidebar) = &self.sidebar {
+            let _ = sidebar.evaluate_script(script);
+        }
+        if let Some(dashboard) = &self.dashboard {
+            let _ = dashboard.evaluate_script(script);
+        }
+    }
+
+    fn emit_ui_event(&self, name: &str, payload: &serde_json::Value) {
+        let js = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
+        let script = format!(
+            "(function(){{var p={js};try{{if(window.{name})window.{name}(p);}}catch(e){{}}try{{window.dispatchEvent(new CustomEvent('{name}',{{detail:p}}));}}catch(e){{}}}})();"
+        );
+        self.ui_eval(&script);
+    }
+
+    fn trigger_settings_scrape(&self, id: Option<&str>, force: bool) {
+        let js = format!(
+            "window.__museMultiScrapeSettings && window.__museMultiScrapeSettings({});",
+            if force { "true" } else { "false" }
+        );
+        match id {
+            Some(id) => {
+                if let Some(view) = self.views.get(id) {
+                    let _ = view.evaluate_script(&js);
+                }
+            }
+            None => {
+                for view in self.views.values() {
+                    let _ = view.evaluate_script(&js);
+                }
+            }
+        }
+    }
+
+    fn handle_settings_scrape(&mut self, msg: &serde_json::Value) {
+        let Some(id) = msg["id"].as_str() else { return };
+        let mut changed = false;
+        let mut label = id.to_string();
+        let mut summary = String::new();
+        if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
+            changed = apply_settings_scrape(acc, msg);
+            label = acc.name.clone();
+            summary = format!(
+                "plan={} usage={}% reset={} extra={}% left={} ({}) devices={} other=[{}] whatsapp={} connectors={} wallet={} secure={}",
+                if acc.plan_name.is_empty() { "-" } else { &acc.plan_name },
+                if acc.usage_percent >= 0.0 { format!("{:.1}", acc.usage_percent) } else { "-".into() },
+                if acc.usage_reset_text.is_empty() { "-" } else { &acc.usage_reset_text },
+                if acc.additional_tokens_percent >= 0.0 { format!("{:.1}", acc.additional_tokens_percent) } else { "-".into() },
+                if acc.additional_tokens_left_text.is_empty() { "-" } else { &acc.additional_tokens_left_text },
+                acc.additional_tokens_left_value,
+                acc.devices_count,
+                acc.other_devices_text,
+                if acc.whatsapp_connected { "connected" } else { "tidak" },
+                acc.connectors_connected_count,
+                acc.wallet_methods_count,
+                acc.secure_store_count,
+            );
+        }
+        self.log_proxy(&format!("[settings] {label}: {summary}"));
+        if changed {
+            save_store(&self.dir, &self.store);
+            self.push_state();
+        }
+    }
+
+    fn handle_settings_error(&mut self, msg: &serde_json::Value) {
+        let id = msg["id"].as_str().unwrap_or("");
+        let label = self
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| id.to_string());
+        let stage = msg["stage"].as_str().unwrap_or("?").chars().take(30).collect::<String>();
+        let message = msg["message"].as_str().unwrap_or("").chars().take(200).collect::<String>();
+        self.log_proxy(&format!("[settings] {label} gagal ({stage}): {message}"));
+    }
+
+    fn push_approvals(&self) {
+        let mut approvals = Vec::new();
+        for acc in &self.store.accounts {
+            let items = self.pending_approvals.get(&acc.id).cloned().unwrap_or_default();
+            approvals.push(serde_json::json!({
+                "accountId": acc.id,
+                "count": items.len(),
+                "items": items,
+            }));
+        }
+        let req = serde_json::to_string(&self.pending_approvals_request).unwrap_or_else(|_| "\"\"".into());
+        let list = serde_json::to_string(&approvals).unwrap_or_else(|_| "[]".into());
+        let script = format!(
+            "(function(){{var list={list};var meta={{requestId:{req},approvals:list}};try{{if(window.onPendingApprovals)window.onPendingApprovals(list);}}catch(e){{}}try{{if(window.onPendingApprovalsResult)window.onPendingApprovalsResult(meta);}}catch(e){{}}try{{window.dispatchEvent(new CustomEvent('pending_approvals',{{detail:meta}}));}}catch(e){{}}}})();"
+        );
+        self.ui_eval(&script);
+    }
+
+    fn handle_broadcast_send(&mut self, msg: &serde_json::Value) {
+        let text = msg["text"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            self.log_proxy("[broadcast] ditolak: teks kosong");
+            return;
+        }
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(arr) = msg["accountIds"].as_array() {
+            for v in arr {
+                if let Some(id) = v.as_str() {
+                    if !id.is_empty() && !ids.iter().any(|x| x == id) {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            self.log_proxy("[broadcast] ditolak: accountIds kosong");
+            return;
+        }
+        let mut bid = msg["broadcastId"].as_str().unwrap_or("").trim().to_string();
+        if bid.is_empty() {
+            self.broadcast_seq = self.broadcast_seq.wrapping_add(1);
+            bid = format!("bc-{}-{}", now_unix(), self.broadcast_seq);
+        }
+        if self.broadcast_seen.contains(&bid) {
+            self.log_proxy(&format!("[broadcast] {bid} duplikat diabaikan"));
+            return;
+        }
+        self.broadcast_seen.insert(bid.clone());
+        if self.active_broadcast.is_some() {
+            self.log_proxy(&format!("[broadcast] {bid} ditolak: masih ada broadcast aktif"));
+            for id in ids {
+                self.emit_ui_event("broadcast_progress", &serde_json::json!({
+                    "broadcastId": bid, "accountId": id, "status": "failed",
+                    "detail": "Masih ada broadcast lain yang berjalan"
+                }));
+            }
+            return;
+        }
+        let count = ids.len();
+        self.active_broadcast = Some(BroadcastJob {
+            id: bid.clone(),
+            text,
+            queue: ids,
+            current: None,
+            next_allowed_at: 0,
+        });
+        self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
+        self.broadcast_tick();
+    }
+
+    fn handle_broadcast_progress(&mut self, msg: &serde_json::Value) {
+        let bid = msg["broadcastId"].as_str().unwrap_or("").to_string();
+        let acc = msg["accountId"].as_str().unwrap_or("").to_string();
+        let status = msg["status"].as_str().unwrap_or("").to_string();
+        let detail = msg["detail"].as_str().unwrap_or("").chars().take(160).collect::<String>();
+        let now = now_unix();
+        let mut forward = false;
+        let mut label = acc.clone();
+        if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
+            label = acc_data.name.clone();
+        }
+        if let Some(job) = self.active_broadcast.as_mut() {
+            if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
+                match status.as_str() {
+                    "sent" => {
+                        if let Some(cur) = job.current.as_mut() {
+                            if cur.stage != "waiting_reply" {
+                                cur.stage = "waiting_reply".into();
+                                cur.deadline = now + 90;
+                                forward = true;
+                            }
+                        }
+                    }
+                    "skipped" | "failed" => {
+                        job.current = None;
+                        job.next_allowed_at = now + 3;
+                        forward = true;
+                    }
+                    _ => { forward = true; }
+                }
+            }
+        }
+        if forward {
+            self.emit_ui_event("broadcast_progress", &serde_json::json!({
+                "broadcastId": bid, "accountId": acc, "status": status, "detail": detail
+            }));
+            if status == "skipped" || status == "failed" {
+                self.log_proxy(&format!("[broadcast] {bid} {label}: {status} ({detail})"));
+            }
+        }
+    }
+
+    fn handle_broadcast_reply(&mut self, msg: &serde_json::Value) {
+        let bid = msg["broadcastId"].as_str().unwrap_or("").to_string();
+        let acc = msg["accountId"].as_str().unwrap_or("").to_string();
+        let ids = msg["messageIds"].as_array().cloned().unwrap_or_default();
+        let now = now_unix();
+        let mut matched = false;
+        let mut label = acc.clone();
+        if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
+            label = acc_data.name.clone();
+        }
+        if let Some(job) = self.active_broadcast.as_mut() {
+            if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
+                job.current = None;
+                job.next_allowed_at = now + 3;
+                matched = true;
+            }
+        }
+        if matched {
+            self.emit_ui_event("broadcast_reply", &serde_json::json!({
+                "broadcastId": bid, "accountId": acc, "messageIds": ids
+            }));
+            self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
+        }
+    }
+
+    fn broadcast_tick(&mut self) {
+        if self.active_broadcast.is_none() {
+            return;
+        }
+        let now = now_unix();
+        let mut progress_events: Vec<(String, String, String, String)> = Vec::new();
+        let mut start: Option<(String, String, String)> = None;
+        let mut done_id: Option<String> = None;
+        let mut skipped_invalid: Vec<(String, String)> = Vec::new();
+        if let Some(job) = self.active_broadcast.as_mut() {
+            if let Some(cur) = job.current.as_ref() {
+                if now > cur.deadline {
+                    let detail = if cur.stage == "waiting_reply" {
+                        "Balasan agent tidak terdeteksi dalam 90 detik"
+                    } else {
+                        "Timeout menunggu respons webview"
+                    };
+                    progress_events.push((job.id.clone(), cur.account_id.clone(), "failed".into(), detail.into()));
+                    job.current = None;
+                    job.next_allowed_at = now + 3;
+                }
+            }
+            while job.current.is_none() && now >= job.next_allowed_at && !job.queue.is_empty() {
+                let acc_id = job.queue.remove(0);
+                if self.store.accounts.iter().any(|a| a.id == acc_id) {
+                    job.current = Some(BroadcastCurrent {
+                        account_id: acc_id.clone(),
+                        stage: "starting".into(),
+                        deadline: now + 100,
+                    });
+                    start = Some((job.id.clone(), acc_id, job.text.clone()));
+                    break;
+                } else {
+                    skipped_invalid.push((job.id.clone(), acc_id));
+                }
+            }
+            if job.current.is_none() && job.queue.is_empty() {
+                done_id = Some(job.id.clone());
+            }
+        }
+        for (bid, acc, status, detail) in progress_events {
+            let label = self.store.accounts.iter().find(|a| a.id == acc).map(|a| a.name.clone()).unwrap_or_else(|| acc.clone());
+            self.log_proxy(&format!("[broadcast] {bid} {label}: {status} ({detail})"));
+            self.emit_ui_event("broadcast_progress", &serde_json::json!({
+                "broadcastId": bid, "accountId": acc, "status": status, "detail": detail
+            }));
+        }
+        for (bid, acc) in skipped_invalid {
+            self.log_proxy(&format!("[broadcast] {bid} {acc}: skipped (akun tidak ditemukan)"));
+            self.emit_ui_event("broadcast_progress", &serde_json::json!({
+                "broadcastId": bid, "accountId": acc, "status": "skipped", "detail": "Akun tidak ditemukan"
+            }));
+        }
+        if let Some((bid, acc, text)) = start {
+            self.ensure_view(&acc);
+            let script = format!(
+                "window.__museBroadcastAccount && window.__museBroadcastAccount({},{},{});",
+                serde_json::to_string(&bid).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&acc).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into())
+            );
+            if let Some(view) = self.views.get(&acc) {
+                let _ = view.focus();
+                let _ = view.evaluate_script(&script);
+            }
+        }
+        if let Some(bid) = done_id {
+            self.active_broadcast = None;
+            self.log_proxy(&format!("[broadcast] {bid} selesai"));
+            self.emit_ui_event("broadcast_done", &serde_json::json!({ "broadcastId": bid }));
         }
     }
 
@@ -2668,6 +3622,58 @@ impl App {
                     self.push_state();
                 }
             }
+            Some("settings_due") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let due = self.store.accounts.iter().find(|a| a.id == id)
+                    .map(settings_scrape_due).unwrap_or(false);
+                if due {
+                    self.trigger_settings_scrape(Some(&id), false);
+                }
+            }
+            Some("settings_scrape") => self.handle_settings_scrape(&msg),
+            Some("settings_error") => self.handle_settings_error(&msg),
+            Some("scrape_settings") => {
+                let id = msg["accountId"].as_str().or_else(|| msg["id"].as_str())
+                    .unwrap_or("").to_string();
+                let label = self.store.accounts.iter().find(|a| a.id == id)
+                    .map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+                if self.store.accounts.iter().any(|a| a.id == id) {
+                    self.ensure_view(&id);
+                    self.trigger_settings_scrape(Some(&id), true);
+                    self.log_proxy(&format!("[settings] scrape manual diminta: {label}"));
+                } else {
+                    self.log_proxy(&format!("[settings] scrape manual gagal: akun {id} tidak ditemukan"));
+                }
+            }
+            Some("get_pending_approvals") => {
+                let req = msg["requestId"].as_str().unwrap_or("").to_string();
+                self.pending_approvals_request = req.clone();
+                self.pending_approvals.clear();
+                let script = format!(
+                    "window.__musePendingApprovals && window.__musePendingApprovals({});",
+                    serde_json::to_string(&req).unwrap_or_else(|_| "\"\"".into())
+                );
+                for view in self.views.values() {
+                    let _ = view.evaluate_script(&script);
+                }
+                self.push_approvals();
+            }
+            Some("pending_approvals_result") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let mut items = Vec::new();
+                if let Some(arr) = msg["items"].as_array() {
+                    for it in arr.iter().take(20) {
+                        let title = it["title"].as_str().unwrap_or("Approval").chars().take(100).collect::<String>();
+                        let summary = it["summary"].as_str().unwrap_or("").chars().take(240).collect::<String>();
+                        items.push(serde_json::json!({ "title": title, "summary": summary }));
+                    }
+                }
+                self.pending_approvals.insert(id, items);
+                self.push_approvals();
+            }
+            Some("broadcast_send") => self.handle_broadcast_send(&msg),
+            Some("broadcast_progress") => self.handle_broadcast_progress(&msg),
+            Some("broadcast_reply") => self.handle_broadcast_reply(&msg),
             Some("settings_diag") => {
                 // Diagnostik non-invasif: hanya judul section yang diizinkan,
                 // tanpa nilai token/rahasia apa pun.
@@ -2703,6 +3709,8 @@ impl App {
             Some("refresh") => {
                 // Minta semua webview akun memindai ulang identitasnya.
                 self.request_scans();
+                // Tombol refresh kuota = scrape Settings paksa (sesuai aturan hemat).
+                self.trigger_settings_scrape(None, true);
                 self.push_state();
             }
             Some("reload") => {
@@ -2870,21 +3878,34 @@ fn main() {
         proxy_password: saved_proxy_password,
         proxy_log: Vec::new(),
         scan_tick: 0,
+        last_periodic: std::time::Instant::now(),
+        active_broadcast: None,
+        broadcast_seq: 0,
+        broadcast_seen: HashSet::new(),
+        pending_approvals: HashMap::new(),
+        pending_approvals_request: String::new(),
     };
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::WaitUntil(
-            std::time::Instant::now() + std::time::Duration::from_secs(15),
-        );
+        let wait = if app.active_broadcast.is_some() {
+            std::time::Duration::from_millis(500)
+        } else {
+            std::time::Duration::from_secs(15)
+        };
+        *control_flow = ControlFlow::WaitUntil(std::time::Instant::now() + wait);
         match event {
             Event::NewEvents(StartCause::Init) => app.init(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                app.refresh_update();
-                // Webview tersembunyi bisa men-throttle timer JS; dorong scan
-                // identitas/usage dari sisi Rust tiap ~30 detik.
-                app.scan_tick = app.scan_tick.wrapping_add(1);
-                if app.scan_tick % 2 == 0 {
-                    app.request_scans();
+                app.broadcast_tick();
+                if app.last_periodic.elapsed() >= std::time::Duration::from_secs(15) {
+                    app.last_periodic = std::time::Instant::now();
+                    app.refresh_update();
+                    // Webview tersembunyi bisa men-throttle timer JS; dorong scan
+                    // identitas/usage dari sisi Rust tiap ~30 detik.
+                    app.scan_tick = app.scan_tick.wrapping_add(1);
+                    if app.scan_tick % 2 == 0 {
+                        app.request_scans();
+                    }
                 }
             }
             Event::UserEvent(UserEvent::ReloadUi) => {
@@ -2906,6 +3927,11 @@ fn main() {
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
+                    for view in app.views.values() {
+                        let _ = view.evaluate_script(
+                            "window.__museBroadcastCancel && window.__museBroadcastCancel();");
+                    }
+                    app.active_broadcast = None;
                     if let Some(mut child) = app.proxy_child.take() {
                         let _ = child.kill();
                     }
@@ -3086,5 +4112,237 @@ mod proxy_tests {
         assert_eq!(again.proxy_ssh_port, 2222);
         assert!(again.proxy_enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod settings_and_broadcast_tests {
+    use super::*;
+
+    fn strip_html(input: &str) -> String {
+        let mut out = String::new();
+        let mut in_tag = false;
+        let mut tag = String::new();
+        for ch in input.chars() {
+            if ch == '<' {
+                in_tag = true;
+                tag.clear();
+            } else if ch == '>' {
+                in_tag = false;
+                let t = tag.trim().trim_start_matches('/').split_whitespace().next().unwrap_or("").to_lowercase();
+                if matches!(t.as_str(), "div" | "button" | "p" | "li" | "section" | "h1" | "h2" | "h3" | "h4" | "br" | "tr") {
+                    out.push('\n');
+                }
+            } else if in_tag {
+                tag.push(ch);
+            } else {
+                out.push(ch);
+            }
+        }
+        out.replace("&amp;", "&")
+            .replace("&nbsp;", " ")
+            .replace("&middot;", "·")
+            .replace("&#x27;", "'")
+    }
+
+    fn fixture_tab(html: &str, tab: &str) -> String {
+        let needle = format!("data-tab=\"{tab}\"");
+        let start = html.find(&needle).unwrap_or_else(|| panic!("tab {tab} tidak ada"));
+        let rest = &html[start..];
+        let end = rest.find("</section>").unwrap_or(rest.len());
+        strip_html(&rest[..end])
+    }
+
+    const SETTINGS_FIXTURE_HTML: &str = r##"
+<section data-tab="general"><div role="dialog">
+  <button>General</button><button>Devices</button><button>Connectors</button><button>Wallet</button>
+  <button>Secure store</button><button>Messaging channels</button>
+  <div>Usage</div><div>Free plan</div><div>Weekly limit resets on Dec 18</div>
+  <div><span class="mx-0 outline-none break-words text-subheadline text-text-secondary">15% used</span></div>
+  <div>Additional tokens</div><div>Never expires</div>
+  <div><span class="mx-0 outline-none break-words text-subheadline text-text-secondary">0% used (28B tokens left)</span></div>
+  <button>Upgrade</button>
+</div></section>
+<section data-tab="devices"><div role="dialog"><div>Phones &amp; computers</div>
+  <div>DESKTOP-5H55ENJ</div><div>Active · Windows</div><div>Edge on Windows</div>
+  <div>Galaxy Flip 2</div><div>2d ago · Android</div>
+  <div>iPhone 13</div><div>4h ago · iOS</div>
+</div></section>
+<section data-tab="connectors"><div role="dialog">
+  <button>Available</button><button>Connected</button><button>Featured</button>
+  <div>Gmail</div><div>Google Calendar</div><div>Drive</div><div>Sheets</div>
+</div></section>
+<section data-tab="wallet"><div role="dialog">
+  <div>Payment methods</div><div>Link</div><div>Shop Pay</div>
+  <div>Purchase history</div><div>Preapproved purchases</div>
+</div></section>
+<section data-tab="secure"><div role="dialog">
+  <div>Secure store</div><div>Saved passwords</div>
+  <div>alex•••@gmail.com</div><div>••••••••</div><div>Add password</div>
+</div></section>
+<section data-tab="messaging"><div role="dialog">
+  <div>Messaging channels</div><div>WhatsApp</div><div>Connected</div>
+</div></section>
+"##;
+
+    fn extract_between<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
+        let a = src.find(start).unwrap_or_else(|| panic!("marker {start} tidak ada")) + start.len();
+        let b = src[a..].find(end).unwrap_or_else(|| panic!("marker {end} tidak ada")) + a;
+        &src[a..b]
+    }
+
+    fn run_node(script: &str) -> String {
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .expect("node harus tersedia untuk test parser");
+        assert!(out.status.success(), "node gagal: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn settings_parser_with_real_fixture_html() {
+        let parser = extract_between(DETECTION_JS, "// __SETTINGS_PARSER_START__", "// __SETTINGS_PARSER_END__");
+        let snap = serde_json::json!({
+            "general": fixture_tab(SETTINGS_FIXTURE_HTML, "general"),
+            "devices": fixture_tab(SETTINGS_FIXTURE_HTML, "devices"),
+            "connectors": fixture_tab(SETTINGS_FIXTURE_HTML, "connectors"),
+            "wallet": fixture_tab(SETTINGS_FIXTURE_HTML, "wallet"),
+            "secure": fixture_tab(SETTINGS_FIXTURE_HTML, "secure"),
+            "messaging": fixture_tab(SETTINGS_FIXTURE_HTML, "messaging"),
+        });
+        let script = format!(
+            "{parser}\nconsole.log(JSON.stringify(parseSettingsSnapshots({})));",
+            serde_json::to_string(&snap).unwrap()
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["plan_name"], "Free plan", "{raw}");
+        assert_eq!(v["usage_percent"], 15.0, "{raw}");
+        assert!(v["usage_reset_text"].as_str().unwrap().contains("Dec 18"), "{raw}");
+        assert_eq!(v["additional_tokens_percent"], 0.0, "{raw}");
+        assert_eq!(v["additional_tokens_left_text"], "28B", "{raw}");
+        assert_eq!(v["additional_tokens_left_value"], 28_000_000_000i64, "{raw}");
+        assert_eq!(v["devices_count"], 3, "{raw}");
+        assert_eq!(v["other_devices_text"], "Galaxy Flip 2 · 2d ago, iPhone 13 · 4h ago", "{raw}");
+        assert_eq!(v["whatsapp_connected"], true, "{raw}");
+        assert_eq!(v["connectors_connected_count"], 4, "{raw}");
+        assert_eq!(v["wallet_methods_count"], 2, "{raw}");
+        assert_eq!(v["secure_store_count"], 2, "{raw}");
+        // Redeem invite code tidak boleh diimplementasikan/dikirim parser.
+        assert!(v.get("redeem_invite_available").is_none(), "{raw}");
+    }
+
+    #[test]
+    fn token_amount_parser_handles_suffixes_and_commas() {
+        let parser = extract_between(DETECTION_JS, "// __SETTINGS_PARSER_START__", "// __SETTINGS_PARSER_END__");
+        let script = format!(
+            "{parser}\nconsole.log(JSON.stringify(['28B','1.2M','950K','12,345','1,2M'].map(parseTokenAmount)));"
+        );
+        let raw = run_node(&script);
+        let v: Vec<i64> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v, vec![28_000_000_000, 1_200_000, 950_000, 12_345, 1_200_000]);
+    }
+
+    #[test]
+    fn settings_scrape_updates_account_and_serializes_contract() {
+        let mut acc = Account::new("acc1".into(), "Akun 1".into(), "#4f7cff".into());
+        let scraped_at = now_unix();
+        let msg = serde_json::json!({
+            "type": "settings_scrape", "id": "acc1",
+            "plan_name": "Free plan", "usage_percent": 15.0,
+            "usage_reset_text": "Weekly limit resets on Dec 18",
+            "additional_tokens_percent": 0.0,
+            "additional_tokens_left_text": "28B", "additional_tokens_left_value": 28_000_000_000i64,
+            "devices_count": 3, "other_devices_text": "Galaxy Flip 2 · 2d ago",
+            "whatsapp_connected": true, "connectors_connected_count": 4,
+            "wallet_methods_count": 2, "secure_store_count": 2,
+            "scraped_at": scraped_at
+        });
+        assert!(apply_settings_scrape(&mut acc, &msg));
+        assert_eq!(acc.plan_name, "Free plan");
+        assert_eq!(acc.usage_percent, 15.0);
+        assert_eq!(acc.usage_reset_text, "Weekly limit resets on Dec 18");
+        assert_eq!(acc.additional_tokens_percent, 0.0);
+        assert_eq!(acc.additional_tokens_left_text, "28B");
+        assert_eq!(acc.additional_tokens_left_value, 28_000_000_000);
+        assert_eq!(acc.devices_count, 3);
+        assert_eq!(acc.other_devices_text, "Galaxy Flip 2 · 2d ago");
+        assert!(acc.whatsapp_connected);
+        assert_eq!(acc.connectors_connected_count, 4);
+        assert_eq!(acc.wallet_methods_count, 2);
+        assert_eq!(acc.secure_store_count, 2);
+        assert_eq!(acc.settings_scraped_at, scraped_at);
+        assert!(!settings_scrape_due(&acc));
+        assert!(iso8601_utc(0).starts_with("1970-01-01T00:00:00"));
+        assert!(iso8601_utc(1_765_000_000).starts_with("20"));
+
+        // Akun lama tanpa field baru tetap bisa dibaca (serde default).
+        let old = serde_json::json!({ "id": "acc1", "name": "Akun 1", "color": "#4f7cff" });
+        let legacy: Account = serde_json::from_value(old).unwrap();
+        assert_eq!(legacy.usage_percent, -1.0);
+        assert_eq!(legacy.additional_tokens_left_value, -1);
+        assert_eq!(legacy.settings_scraped_at, 0);
+        assert!(!legacy.whatsapp_connected);
+    }
+
+    #[test]
+    fn broadcast_js_sets_value_clicks_send_once_and_reports_reply() {
+        let broadcast = extract_between(DETECTION_JS, "// __BROADCAST_START__", "// __BROADCAST_END__");
+        let harness = r#"
+const ipc = [];
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+class FakeTA {
+  constructor() { this._v = ''; this.events = []; }
+  focus() {}
+  dispatchEvent(e) { this.events.push(e.type); }
+  getAttribute(k) { return k === 'aria-label' ? 'Message' : null; }
+}
+Object.defineProperty(FakeTA.prototype, 'value', { get() { return this._v; }, set(v) { this._v = v; } });
+global.HTMLTextAreaElement = FakeTA;
+global.InputEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+const ta = new FakeTA();
+let sendClicks = 0;
+const sendBtn = {
+  disabled: false, isConnected: true,
+  getAttribute(k) { return k === 'aria-label' ? 'Send' : null; },
+  getBoundingClientRect() { return { width: 40, height: 30 }; },
+  click() { sendClicks++; setTimeout(() => { msgs.push({ id: 'm-user-1', role: 'user', turn: 't-new' }); }, 20); setTimeout(() => { msgs.push({ id: 'm-assist-1', role: 'assistant', turn: 't-new' }); }, 200); }
+};
+let msgs = [{ id: 'm-old', role: 'user', turn: 't-old' }];
+const msgEl = (m) => ({ getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; } });
+global.document = {
+  querySelector(sel) { if (sel.indexOf('textarea') === 0) return ta; return null; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('button') === 0) return [sendBtn];
+    if (sel.indexOf('[data-message-item="true"][data-message-role="user"]') === 0) return msgs.filter(m => m.role === 'user').map(msgEl);
+    if (sel.indexOf('[data-message-item="true"][data-message-role="assistant"]') === 0) return msgs.filter(m => m.role === 'assistant').map(msgEl);
+    if (sel === '[data-message-item="true"]') return msgs.map(msgEl);
+    return [];
+  }
+};
+function aaIsLogin() { return false; }
+function aaClick(el) { el.click(); }
+function settingsSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+"#;
+        let script = format!(
+            "{harness}\n{broadcast}\n(async () => {{\n await window.__museBroadcastAccount('bc1','acc1','Halo Muse');\n await window.__museBroadcastAccount('bc1','acc1','Halo Muse');\n await settingsSleep(300);\n console.log(JSON.stringify({{ ta: ta._v, events: ta.events, clicks: sendClicks, ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        assert_eq!(v["ta"], "Halo Muse");
+        assert_eq!(v["clicks"], 1);
+        let events: Vec<String> = serde_json::from_value(v["events"].clone()).unwrap();
+        assert!(events.contains(&"input".to_string()));
+        assert!(events.contains(&"change".to_string()));
+        let ipc = v["ipc"].as_array().unwrap();
+        let sent: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_progress" && m["status"] == "sent").collect();
+        assert_eq!(sent.len(), 1, "{raw}");
+        let replies: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_reply").collect();
+        assert_eq!(replies.len(), 1, "{raw}");
+        assert_eq!(replies[0]["messageIds"][0], "m-assist-1");
     }
 }
