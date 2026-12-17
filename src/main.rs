@@ -753,27 +753,33 @@ fn spawn_release_checker(repo: String, proxy: EventLoopProxy<UserEvent>) {
     });
 }
 
-fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let mut cmd = std::process::Command::new("curl.exe");
-    cmd.args(["-s", "-H", "Accept: application/vnd.github+json",
-              "-H", "User-Agent: muse-multi-akun", &url]);
+fn run_hidden(program: &str, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let Ok(out) = cmd.output() else { return };
+    cmd.output().ok()
+}
+
+fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
+    // Repo private: pakai GitHub CLI (gh) yang sudah login sebagai Bos.
+    // Fallback curl untuk repo publik.
+    let api_path = format!("repos/{repo}/releases/latest");
+    let out = run_hidden("gh", &["api", &api_path]).filter(|o| o.status.success())
+        .or_else(|| {
+            let url = format!("https://api.github.com/{api_path}");
+            run_hidden("curl.exe", &["-s", "-H", "Accept: application/vnd.github+json",
+                "-H", "User-Agent: muse-multi-akun", &url])
+        });
+    let Some(out) = out else { return };
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
     let tag = json["tag_name"].as_str().unwrap_or("");
     if tag.is_empty() || !version_newer(tag, APP_VERSION) {
         return;
     }
-    let Some(asset) = json["assets"].as_array().and_then(|a| {
-        a.iter().find(|x| x["name"].as_str()
-            .map(|n| n.ends_with(".exe")).unwrap_or(false))
-    }) else { return };
-    let Some(download) = asset["browser_download_url"].as_str() else { return };
     let Some(staged_dir) = std::env::current_exe().ok()
         .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
         .and_then(|release| release.parent().map(|p| p.to_path_buf()))
@@ -783,25 +789,27 @@ fn check_github_release(repo: &str, proxy: &EventLoopProxy<UserEvent>) {
     let staged = staged_dir.join("muse-multi-akun.exe");
     let _ = proxy.send_event(UserEvent::BuildLog(
         format!("Rilis GitHub {tag} ditemukan, mengunduh update...")));
-    let mut dl = std::process::Command::new("curl.exe");
-    dl.args(["-sL", "-o"]).arg(&staged).arg(download);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        dl.creation_flags(0x0800_0000);
-    }
-    match dl.status() {
-        Ok(s) if s.success()
-            && std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) > 500_000 =>
-        {
-            let _ = proxy.send_event(UserEvent::BuildLog(
-                format!("Update {tag} terunduh. Klik Update Tersedia untuk memasang.")));
-        }
-        _ => {
-            let _ = std::fs::remove_file(&staged);
-            let _ = proxy.send_event(UserEvent::BuildLog(
-                format!("Unduh update {tag} gagal, dicoba lagi nanti.")));
-        }
+    let staged_str = staged.to_string_lossy().to_string();
+    let dir_str = staged_dir.to_string_lossy().to_string();
+    let gh_ok = run_hidden("gh", &["release", "download", tag, "--repo", repo,
+        "--pattern", "*.exe", "--dir", &dir_str, "--clobber"])
+        .map(|o| o.status.success()).unwrap_or(false);
+    let curl_ok = if gh_ok { true } else {
+        json["assets"].as_array()
+            .and_then(|a| a.iter().find(|x| x["name"].as_str()
+                .map(|n| n.ends_with(".exe")).unwrap_or(false)))
+            .and_then(|a| a["browser_download_url"].as_str())
+            .map(|url| run_hidden("curl.exe", &["-sL", "-o", &staged_str, url])
+                .map(|o| o.status.success()).unwrap_or(false))
+            .unwrap_or(false)
+    };
+    if curl_ok && std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) > 500_000 {
+        let _ = proxy.send_event(UserEvent::BuildLog(
+            format!("Update {tag} terunduh. Klik Update Tersedia untuk memasang.")));
+    } else {
+        let _ = std::fs::remove_file(&staged);
+        let _ = proxy.send_event(UserEvent::BuildLog(
+            format!("Unduh update {tag} gagal. Pastikan gh sudah login (gh auth login).")));
     }
 }
 
