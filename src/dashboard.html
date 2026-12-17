@@ -415,6 +415,14 @@
       box.appendChild(el);
     });
 
+    var aaToggle = document.getElementById('autoApproveToggle');
+    if (aaToggle) {
+      var aaOn = !!s.auto_approve;
+      if (aaToggle.checked !== aaOn) aaToggle.checked = aaOn;
+      var aaState = document.getElementById('autoApproveState');
+      if (aaState) aaState.textContent = aaOn ? 'On' : 'Off';
+    }
+
     var ub = document.getElementById('updateBtn');
     ub.textContent = s.update_available
       ? 'Update Tersedia — Pasang Sekarang'
@@ -449,6 +457,12 @@
   };
   document.getElementById('checkProxyBtn').onclick = function () { send({ type: 'check_proxy_all' }); };
   document.getElementById('refreshBtn').onclick = function () { send({ type: 'refresh' }); };
+  var aaToggleEl = document.getElementById('autoApproveToggle');
+  if (aaToggleEl) {
+    aaToggleEl.onchange = function () {
+      send({ type: 'toggle_auto_approve', value: aaToggleEl.checked });
+    };
+  }
 
   send({ type: 'ready' });
 </script>

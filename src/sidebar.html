@@ -222,6 +222,13 @@
     pi.className = state.proxy_active ? 'on' : 'off';
     document.getElementById('proxyIndicatorText').textContent =
       state.proxy_active ? 'Proxy AKTIF' : 'Proxy TIDAK AKTIF';
+    var aaToggle = document.getElementById('autoApproveToggle');
+    if (aaToggle) {
+      var aaOn = !!state.auto_approve;
+      if (aaToggle.checked !== aaOn) aaToggle.checked = aaOn;
+      var aaState = document.getElementById('autoApproveState');
+      if (aaState) aaState.textContent = aaOn ? 'On' : 'Off';
+    }
     var ub = document.getElementById('updateBtn');
     ub.className = state.update_available ? 'available' : '';
     ub.innerHTML = state.update_available
@@ -302,6 +309,12 @@
   document.getElementById('updateBtn').onclick = function () { send({ type: 'update' }); };
   document.getElementById('reloadBtn').onclick = function () { send({ type: 'reload' }); };
   document.getElementById('homeBtn').onclick = function () { send({ type: 'home' }); };
+  var aaToggleEl = document.getElementById('autoApproveToggle');
+  if (aaToggleEl) {
+    aaToggleEl.onchange = function () {
+      send({ type: 'toggle_auto_approve', value: aaToggleEl.checked });
+    };
+  }
 
   send({ type: 'ready' });
 </script>

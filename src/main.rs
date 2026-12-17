@@ -118,7 +118,8 @@ const DETECTION_JS: &str = r##"
     }
     if (!directName && first) directName = cleanName(first + " " + last);
     if (directEmail && !out.email) out.email = directEmail;
-    var identityPath = path === "" || /user|profile|account|viewer|owner|me/i.test(path);
+    var identityPath = /user|profile|account|viewer|owner|member|subscription|workspace|\/me(\/|$)/i.test(path)
+      || (path === "" && !!directEmail);
     if (directName && !out.name && (directEmail || (allowUnpaired && identityPath))) {
       out.name = directName;
     }
@@ -168,28 +169,46 @@ const DETECTION_JS: &str = r##"
     }
     return "";
   }
-  function deepUsage(obj, depth) {
+  function toNum(v) {
+    if (typeof v === "number" && isFinite(v)) return v;
+    if (typeof v === "string" && /^\s*-?\d+(\.\d+)?\s*%?\s*$/.test(v)) return parseFloat(v);
+    return NaN;
+  }
+  var USED_KEYS = { used: 1, usage: 1, usedtokens: 1, tokensused: 1, usedcredits: 1, creditsused: 1,
+    consumed: 1, requestsused: 1, allowanceused: 1, usedcount: 1, spent: 1 };
+  var LIMIT_KEYS = { limit: 1, total: 1, quota: 1, allowance: 1, max: 1, maximum: 1, cap: 1,
+    included: 1, granted: 1, allowancetotal: 1, tokenlimit: 1, monthlylimit: 1, weeklylimit: 1,
+    tokenslimit: 1, creditslimit: 1, resettotal: 1 };
+  var REMAIN_KEYS = { remaining: 1, left: 1, remainingtokens: 1, tokensremaining: 1,
+    remainingcredits: 1, creditsremaining: 1, allowanceremaining: 1, balance: 1 };
+  var RESET_KEYS = { resetsat: 1, resetat: 1, allowanceresetsat: 1, weeklyresetsat: 1,
+    resettime: 1, nextresetat: 1, periodend: 1, renewaldate: 1, resetson: 1 };
+  function deepUsage(obj, depth, path) {
+    path = path || "";
     if (!obj || typeof obj !== "object" || depth > 6) return;
     if (Array.isArray(obj)) {
-      for (var i = 0; i < Math.min(obj.length, 20); i++) deepUsage(obj[i], depth + 1);
+      for (var i = 0; i < Math.min(obj.length, 20); i++) deepUsage(obj[i], depth + 1, path);
       return;
     }
+    var usagePath = /usage|subscription|allowance|quota|billing|plan|account|user|workspace|credit|token|limit|me(\/|$)/i.test(path);
+    var objUsed = NaN, objLimit = NaN, objRemain = NaN, objPct = NaN;
     for (var k in obj) {
       if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
       var nk = normKey(k), v = obj[k];
       if ((nk === "percentused" || nk === "usagepercent" || nk === "usedpercent" ||
-           nk === "weeklypercentused" || nk === "allowancepercentused") &&
-          typeof v === "number" && v >= 0 && v <= 100) {
-        netUsage.used = v;
+           nk === "weeklypercentused" || nk === "allowancepercentused" ||
+           nk === "percentusage" || nk === "weeklyusagepercent") && !isNaN(toNum(v))) {
+        var p1 = toNum(v);
+        if (p1 >= 0 && p1 <= 100) objPct = p1;
       } else if ((nk === "percentremaining" || nk === "remainingpercent" ||
-                  nk === "percentleft") && typeof v === "number" && v >= 0 && v <= 100) {
-        netUsage.used = 100 - v;
+                  nk === "percentleft" || nk === "weeklypercentremaining") && !isNaN(toNum(v))) {
+        var p2 = toNum(v);
+        if (p2 >= 0 && p2 <= 100) objPct = 100 - p2;
       } else if (nk === "tier" || nk === "plan" || nk === "subscriptiontier" ||
                  nk === "producttier" || nk === "plantier") {
         var pl = planLabel(v);
         if (pl) netUsage.plan = pl;
-      } else if (nk === "resetsat" || nk === "resetat" || nk === "allowanceresetsat" ||
-                 nk === "weeklyresetsat" || nk === "resettime") {
+      } else if (RESET_KEYS[nk]) {
         if (typeof v === "string" && v.length < 60) netUsage.reset = v;
         else if (typeof v === "number" && v > 1000000000) {
           netUsage.reset = new Date(v * (v < 10000000000 ? 1000 : 1)).toISOString();
@@ -197,17 +216,47 @@ const DETECTION_JS: &str = r##"
       } else if (nk === "topuplabel" || nk === "additionaltokenslabel" ||
                  nk === "extratokenslabel") {
         if (typeof v === "string" && v.length < 80) netUsage.extra = v;
+      } else if (nk === "subscription" && typeof v === "string") {
+        var pl2 = planLabel(v);
+        if (pl2) netUsage.plan = pl2;
       }
+      if (USED_KEYS[nk] && !isNaN(toNum(v))) objUsed = toNum(v);
+      if (LIMIT_KEYS[nk] && !isNaN(toNum(v))) objLimit = toNum(v);
+      if (REMAIN_KEYS[nk] && !isNaN(toNum(v))) objRemain = toNum(v);
       if (v && typeof v === "object" && !/^(chat|chats|message|messages|history|conversation|conversations)$/i.test(k)) {
-        deepUsage(v, depth + 1);
+        deepUsage(v, depth + 1, path + "/" + k);
       }
     }
+    if (!isNaN(objPct)) {
+      netUsage.used = objPct;
+    } else if (usagePath && objLimit > 0 && objUsed >= 0 && objUsed <= objLimit * 1.5) {
+      netUsage.used = Math.max(0, Math.min(100, (objUsed / objLimit) * 100));
+    } else if (usagePath && objLimit > 0 && objRemain >= 0 && objRemain <= objLimit) {
+      netUsage.used = Math.max(0, Math.min(100, 100 - (objRemain / objLimit) * 100));
+    }
   }
-  function scanPayload(json, source) {
+  var identityUrls = [], usageUrls = [], lastProbe = 0, lastCandidateProbe = 0, probedCandidates = false;
+  var PROBE_CANDIDATES = [
+    "/api/me", "/api/user", "/api/profile", "/api/account", "/api/usage",
+    "/api/user/usage", "/api/me/usage", "/api/subscription",
+    "/api/hatch/me", "/api/hatch/user", "/api/hatch/usage",
+    "/api/hatch/subscription", "/api/hatch/allowance"
+  ];
+  function rememberEndpoint(list, url) {
+    if (!url) return;
     try {
-      var before = JSON.stringify(netIdentity) + JSON.stringify(netUsage);
+      var u = new URL(url, location.href);
+      if (u.hostname !== location.hostname) return;
+      var clean = u.pathname;
+      if (list.indexOf(clean) < 0 && list.length < 8) list.push(clean);
+    } catch (e) {}
+  }
+  function scanPayload(json, source, fullUrl) {
+    try {
+      var beforeId = JSON.stringify(netIdentity);
+      var beforeUsage = JSON.stringify(netUsage);
       var out = { name: "", email: "" };
-      deepFind(json, 0, out, false);
+      deepFind(json, 0, out, true);
       // username eksplisit dari objek user/profile/account/viewer
       (function findUsername(o, depth, path) {
         if (!o || typeof o !== "object" || depth > 5 || netIdentity.username) return;
@@ -221,22 +270,85 @@ const DETECTION_JS: &str = r##"
           var nk = normKey(k), v = o[k];
           if ((nk === "username" || nk === "handle" || nk === "screenname") &&
               typeof v === "string" && cleanName(v) &&
-              /user|profile|account|viewer|owner|me/i.test(path + "/" + k)) {
+              /user|profile|account|viewer|owner|member|\/me(\/|$)/i.test(path + "/" + k)) {
             netIdentity.username = v.trim();
           }
           if (v && typeof v === "object") findUsername(v, depth + 1, path + "/" + k);
         }
       })(json, 0, "");
       if (out.email) netIdentity.email = out.email;
-      if (out.name) netIdentity.name = out.name;
-      deepUsage(json, 0);
-      var after = JSON.stringify(netIdentity) + JSON.stringify(netUsage);
-      if (after !== before) {
-        debugLines.push("net:" + source + ":user=" + (netIdentity.username || netIdentity.email ? 1 : 0) +
+      if (out.name && !netIdentity.name) netIdentity.name = out.name;
+      deepUsage(json, 0, "");
+      var idChanged = JSON.stringify(netIdentity) !== beforeId;
+      var usageChanged = JSON.stringify(netUsage) !== beforeUsage;
+      if (idChanged) rememberEndpoint(identityUrls, fullUrl);
+      if (usageChanged) rememberEndpoint(usageUrls, fullUrl);
+      if (idChanged || usageChanged) {
+        debugLines.push("net:" + source + ":user=" + (netIdentity.username || netIdentity.email || netIdentity.name ? 1 : 0) +
           ",usage=" + (netUsage.used >= 0 ? 1 : 0));
         scan(false);
       }
     } catch (e) {}
+  }
+  // Payload RSC/HTML kadang berisi JSON ter-escape (\"email\":\"...\") yang
+  // tidak tertangkap parser JSON biasa. Ambil hanya field identitas/usage.
+  function scanTextPayload(txt, source) {
+    try {
+      if (!txt || txt.length > 800000) return;
+      if (txt.indexOf("@") < 0 && txt.indexOf("ercent") < 0 && txt.indexOf("llowance") < 0) return;
+      var before = JSON.stringify(netIdentity) + JSON.stringify(netUsage);
+      var em = txt.match(/[A-Za-z0-9._%+-]{2,}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+      if (em) {
+        var ce = cleanEmail(em[0]);
+        if (ce && !/sentry|example|wixpress|schema\.org/i.test(ce)) netIdentity.email = ce;
+      }
+      var nm = txt.match(/\\?"(?:display_?name|full_?name|name|username)\\?"\s*:\s*\\?"([^"\\]{2,60})\\?"/i);
+      if (nm) {
+        var cn = cleanName(nm[1]);
+        var idx = txt.toLowerCase().indexOf(nm[0].slice(-20).toLowerCase());
+        if (cn && /user|profile|account|viewer|owner|member/i.test(txt.slice(Math.max(0, (txt.indexOf(nm[0])) - 160), txt.indexOf(nm[0])))) {
+          if (!netIdentity.name) netIdentity.name = cn;
+        }
+      }
+      var pm = txt.match(/\\?"(?:percent_?used|usage_?percent|used_?percent|weekly_?percent_?used|allowance_?percent_?used|percent_?remaining|remaining_?percent)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/i);
+      if (pm) {
+        var pv = parseFloat(pm[1]);
+        if (/remaining/i.test(pm[0]) || /sisa/i.test(pm[0])) pv = 100 - pv;
+        if (pv >= 0 && pv <= 100) netUsage.used = pv;
+      }
+      if (JSON.stringify(netIdentity) + JSON.stringify(netUsage) !== before) {
+        debugLines.push("text:" + source + ":user=" + (netIdentity.name || netIdentity.email ? 1 : 0) +
+          ",usage=" + (netUsage.used >= 0 ? 1 : 0));
+        scan(false);
+      }
+    } catch (e) {}
+  }
+  function probeEndpoint(url, source) {
+    return fetch(url, { credentials: "include", cache: "no-store",
+      headers: { "Accept": "application/json" } })
+      .then(function (r) {
+        if (!r.ok) return;
+        var ct = r.headers.get("content-type") || "";
+        if (ct.indexOf("json") < 0) return;
+        return r.text().then(function (t) {
+          if (t && t.length < 500000) {
+            try { scanPayload(JSON.parse(t), source, url); } catch (e) {}
+          }
+        });
+      }).catch(function () {});
+  }
+  function refreshIdentityAndUsage() {
+    var urls = identityUrls.concat(usageUrls).slice(0, 6);
+    if (urls.length) {
+      urls.forEach(function (u) { probeEndpoint(u, "refresh"); });
+      return;
+    }
+    var now = Date.now();
+    if (!probedCandidates || now - lastCandidateProbe > 300000) {
+      probedCandidates = true;
+      lastCandidateProbe = now;
+      PROBE_CANDIDATES.forEach(function (u) { probeEndpoint(u, "probe"); });
+    }
   }
   try {
     var origFetch = window.fetch;
@@ -254,9 +366,13 @@ const DETECTION_JS: &str = r##"
                     var json = JSON.parse(txt);
                     logNet("net:" + url.split("?")[0].slice(-70) + ":" + res.status +
                       ":keys=" + keyPaths(json, 0, "", []).slice(0, 25).join(","));
-                    scanPayload(json, url.split("?")[0].slice(-60));
-                  } catch (e) {}
+                    scanPayload(json, url.split("?")[0].slice(-60), url);
+                  } catch (e) { scanTextPayload(txt, url.split("?")[0].slice(-60)); }
                 }
+              }).catch(function () {});
+            } else if (/text\/(html|x-component|plain)|application\/x-(ndjson|component)/i.test(ct)) {
+              res.clone().text().then(function (txt) {
+                scanTextPayload(txt, url.split("?")[0].slice(-60));
               }).catch(function () {});
             }
           } catch (e) {}
@@ -274,11 +390,18 @@ const DETECTION_JS: &str = r##"
       this.addEventListener("load", function () {
         try {
           var txt = this.responseText || "";
-          if (txt && txt.length < 800000 && txt.trim().charAt(0) === "{") {
-            var json = JSON.parse(txt);
-            logNet("xhr:" + (this.__museMultiUrl || "").split("?")[0].slice(-70) +
-              ":keys=" + keyPaths(json, 0, "", []).slice(0, 25).join(","));
-            scanPayload(json, (this.__museMultiUrl || "").split("?")[0].slice(-60));
+          if (txt && txt.length < 800000) {
+            var trimmed = txt.trim();
+            if (trimmed.charAt(0) === "{" || trimmed.charAt(0) === "[") {
+              try {
+                var json = JSON.parse(txt);
+                logNet("xhr:" + (this.__museMultiUrl || "").split("?")[0].slice(-70) +
+                  ":keys=" + keyPaths(json, 0, "", []).slice(0, 25).join(","));
+                scanPayload(json, (this.__museMultiUrl || "").split("?")[0].slice(-60), this.__museMultiUrl || "");
+              } catch (e2) { scanTextPayload(txt, (this.__museMultiUrl || "").split("?")[0].slice(-60)); }
+            } else {
+              scanTextPayload(txt, (this.__museMultiUrl || "").split("?")[0].slice(-60));
+            }
           }
         } catch (e) {}
       });
@@ -374,7 +497,7 @@ const DETECTION_JS: &str = r##"
           var win = text.slice(Math.max(0, idx - 800), idx + 800);
           if (!out.email) out.email = email;
           if (!out.name) {
-            var nm = win.match(/"(?:display_?name|full_?name|name|username)"\s*:\s*"([^"\\]{2,60})"/i);
+            var nm = win.match(/\\?"(?:display_?name|full_?name|name|username)\\?"\s*:\s*\\?"([^"\\]{2,60})\\?"/i);
             var cand = nm ? cleanName(nm[1]) : "";
             if (cand) out.name = cand;
           }
@@ -434,6 +557,10 @@ const DETECTION_JS: &str = r##"
   }
   function tryOpenSettings() {
     if (settingsAttempts >= 8) return;
+    // Jangan buka Settings saat kartu approval tampil atau auto-approve aktif,
+    // supaya klik otomatis tidak bertabrakan dengan panel Settings.
+    if (AA_ENABLED && document.querySelector(
+          '[data-hatch-approval-primary-action="true"], [role="menuitem"]')) return;
     if (netUsage.used >= 0 && (netIdentity.name || netIdentity.username)) return;
     if (detectStatus(!!(netIdentity.email || netIdentity.username)) !== "login") return;
     settingsAttempts++;
@@ -505,13 +632,205 @@ const DETECTION_JS: &str = r##"
         window.ipc.postMessage(sig);
       }
     };
-    if (fetchDue && !(out.name && out.email)) {
+    if (fetchDue) {
       lastFetch = now;
+      if (now - lastProbe > 60000) {
+        lastProbe = now;
+        try { refreshIdentityAndUsage(); } catch (e) {}
+      }
       fetchProfile(out).then(finish).catch(finish);
     } else {
       finish();
     }
   }
+
+  // ---- Auto-approve (opsional; default mati) ----
+  // Selector/alur dari AEGIS (muse_watcher.py): klik hanya aksi allow/share/
+  // publish yang aman, tidak pernah deny, dengan guard sensitif + stuck.
+  var AA_ENABLED = __AUTO_APPROVE__;
+  var aaTimer = null, aaNextAt = 0, aaLastDropdownAt = 0, aaStuck = {}, aaLastEvent = "";
+  var AA_SENSITIVE = /\b(purchase|buy|payment|bayar|checkout|credit card|transfer|delete account|hapus akun)\b/i;
+  var AA_SOCIAL = /threads|instagram|facebook|tiktok|youtube|post|story|reel|comment|reply/i;
+  var AA_DENY = /^(deny|decline|reject|tolak|batalkan|no\b)/i;
+  var AA_ALLOW_RE = /^(allow|approve|share|publish|post|confirm|izinkan|setujui)(\s|$|\()/i;
+  var AA_EXACT = { "allow": 1, "allow once": 1, "always allow": 1, "post": 1,
+    "post to story": 1, "share post": 1, "share reel": 1, "publish": 1 };
+  function aaVisible(el) {
+    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return false;
+    var r = el.getBoundingClientRect();
+    return el.offsetParent !== null && r.width > 0 && r.height > 0;
+  }
+  function aaText(el) {
+    return String((el.innerText || el.textContent ||
+      el.getAttribute("aria-label") || "")).trim();
+  }
+  function aaNorm(raw) {
+    return String(raw || "").trim().replace(/\s+/g, " ").replace(/\s*\(\d+\)$/, "");
+  }
+  function aaIsAllow(raw) {
+    var rawTrim = String(raw || "").trim();
+    if (!rawTrim || rawTrim.length > 40 || rawTrim.indexOf("\n") >= 0) return false;
+    if (/detail|hide|show|tampilkan|sembunyikan/i.test(rawTrim)) return false;
+    if (/\b(allowed|disetujui|denied|ditolak|expired|completed)\b/i.test(rawTrim)) return false;
+    var t = aaNorm(rawTrim);
+    if (AA_DENY.test(t)) return false;
+    return !!AA_EXACT[t.toLowerCase()] || AA_ALLOW_RE.test(t);
+  }
+  function aaCard(el) {
+    return (el && el.closest && el.closest(
+      '[data-testid*="approval"], [data-testid*="panel"], [data-testid*="card"]')) ||
+      document.body;
+  }
+  function aaCardText(el) {
+    var c = aaCard(el);
+    return ((c && c.innerText) || "").slice(0, 1500);
+  }
+  function aaResolved(text) {
+    var p = (text || "").toLowerCase();
+    if (!p) return false;
+    var done = /\b(allowed|disetujui|denied|ditolak|expired|completed)\b/i.test(p);
+    var pending = /\b(needs approval|pending|menunggu persetujuan)\b/i.test(p);
+    return done && !pending;
+  }
+  function aaSensitive(text) {
+    return AA_SENSITIVE.test(text) && !AA_SOCIAL.test(text);
+  }
+  function aaClick(el) {
+    var opts = { bubbles: true, cancelable: true, view: window };
+    try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); }
+    catch (e) { el.dispatchEvent(new Event("pointerdown", opts)); }
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    try { el.dispatchEvent(new PointerEvent("pointerup", opts)); }
+    catch (e) { el.dispatchEvent(new Event("pointerup", opts)); }
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.click();
+  }
+  function aaStuckOk(sig) {
+    var now = Date.now();
+    var arr = (aaStuck[sig] || []).filter(function (t) { return now - t < 120000; });
+    if (arr.length >= 5) { aaStuck[sig] = arr; return false; }
+    arr.push(now);
+    aaStuck[sig] = arr;
+    return true;
+  }
+  function aaReport(kind, label) {
+    var line = kind + ":" + String(label || "").slice(0, 60);
+    if (line === aaLastEvent) return;
+    aaLastEvent = line;
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "auto_approve_event",
+        id: ACCOUNT_ID, event: kind, action: String(label || "").slice(0, 80) }));
+    } catch (e) {}
+  }
+  function aaIsLogin() {
+    try {
+      var body = (document.body && document.body.innerText || "").slice(0, 4000);
+      if (/Log into Muse/i.test(body)) return true;
+      if (document.querySelector("input[type='password']")) return true;
+      if (/login|signin|sign-in|auth/.test((location.pathname || "").toLowerCase())) return true;
+    } catch (e) {}
+    return false;
+  }
+  function aaSchedule(ms) {
+    if (!AA_ENABLED) return;
+    if (aaTimer) clearTimeout(aaTimer);
+    aaTimer = setTimeout(aaTick, Math.max(100, ms));
+  }
+  function aaAct(el, label) {
+    aaClick(el);
+    aaReport("acted", label);
+    aaNextAt = Date.now() + 3500;
+    aaSchedule(3500);
+  }
+  function aaTick() {
+    aaTimer = null;
+    if (!AA_ENABLED) return;
+    var now = Date.now();
+    if (now < aaNextAt) { aaSchedule(aaNextAt - now); return; }
+    var delay = 3000;
+    try {
+      if (/(^|\.)muse\.ai$/.test(location.hostname) && !aaIsLogin()) {
+        // 1. Menu "Always allow" yang sudah terbuka.
+        var menus = document.querySelectorAll('[role="menuitem"]');
+        for (var i = 0; i < menus.length; i++) {
+          var m = menus[i];
+          if (!aaVisible(m)) continue;
+          var mt = aaText(m);
+          if (mt.toLowerCase().indexOf("always allow") < 0) continue;
+          var mc = aaCardText(m);
+          if (aaSensitive(mc) || aaResolved(mc)) continue;
+          if (!aaStuckOk("menu|" + mt.slice(0, 40))) continue;
+          aaAct(m, mt);
+          return;
+        }
+        // 2. Dropdown opsi allow (maks 1x per 15 detik).
+        var dd = document.querySelectorAll(
+          'button[aria-label*="allow options" i], button[aria-label*="More allow" i]');
+        for (var j = 0; j < dd.length; j++) {
+          var d = dd[j];
+          if (!aaVisible(d) || d.getAttribute("aria-expanded") === "true") continue;
+          var dc = aaCardText(d);
+          if (aaSensitive(dc) || aaResolved(dc)) continue;
+          if (now - aaLastDropdownAt < 15000) continue;
+          if (!aaStuckOk("dd|" + (d.getAttribute("aria-label") || "allow options"))) continue;
+          aaLastDropdownAt = now;
+          aaClick(d);
+          aaReport("more", "allow options");
+          aaNextAt = Date.now() + 600;
+          aaSchedule(600);
+          return;
+        }
+        // 3+4. Tombol utama approval, lalu fallback semua button.
+        var primary = document.querySelectorAll('[data-hatch-approval-primary-action="true"]');
+        var candidates = [];
+        for (var p = 0; p < primary.length; p++) candidates.push(primary[p]);
+        var all = document.querySelectorAll("button");
+        for (var b = 0; b < all.length; b++) {
+          if (candidates.indexOf(all[b]) < 0) candidates.push(all[b]);
+        }
+        for (var q = 0; q < candidates.length; q++) {
+          var el = candidates[q];
+          if (!aaVisible(el)) continue;
+          var raw = aaText(el);
+          if (!aaIsAllow(raw)) continue;
+          var ct = aaCardText(el);
+          if (aaSensitive(ct) || aaResolved(ct)) continue;
+          var firstLine = ct.split("\n").map(function (s) { return s.trim(); })
+            .filter(Boolean)[0] || "";
+          if (!aaStuckOk(aaNorm(raw) + "|" + firstLine.slice(0, 80))) continue;
+          aaAct(el, aaNorm(raw));
+          return;
+        }
+        // 5. Antrean review: Review/Revisi/Tinjau, atau "Allow Senja...".
+        var queue = document.querySelectorAll("button, [role='button']");
+        for (var r = 0; r < queue.length; r++) {
+          var rb = queue[r];
+          if (!aaVisible(rb)) continue;
+          var rt = aaNorm(aaText(rb));
+          if (!/^(Review|Revisi|Tinjau)$/i.test(rt) && !/^Allow Senja/i.test(rt)) continue;
+          var rc = aaCardText(rb);
+          if (aaSensitive(rc) || aaResolved(rc)) continue;
+          var rline = rc.split("\n")[0] || "";
+          if (!aaStuckOk("review|" + rt + "|" + rline.slice(0, 80))) continue;
+          aaAct(rb, rt);
+          return;
+        }
+      }
+    } catch (e) {}
+    aaNextAt = Date.now() + delay;
+    aaSchedule(delay);
+  }
+  window.__museSetAutoApprove = function (on) {
+    var next = !!on;
+    if (next === AA_ENABLED) return;
+    AA_ENABLED = next;
+    aaNextAt = 0;
+    aaLastDropdownAt = 0;
+    if (aaTimer) { clearTimeout(aaTimer); aaTimer = null; }
+    aaReport("state", AA_ENABLED ? "on" : "off");
+    if (AA_ENABLED) aaSchedule(800);
+  };
+  if (AA_ENABLED) aaSchedule(1500);
 
   window.__museMultiScan = function () { lastSent = ""; scan(true); };
   setTimeout(function () { scan(true); }, 1500);
@@ -562,6 +881,11 @@ struct Account {
     proxy_checked_at: u64,
     #[serde(default, skip_serializing)]
     proxy_checking: bool,
+    /// Indikator aktivitas auto-approve terakhir pada akun ini.
+    #[serde(default)]
+    last_auto_approve_at: u64,
+    #[serde(default)]
+    last_auto_approve_action: String,
 }
 
 fn minus_one() -> f64 {
@@ -590,6 +914,8 @@ impl Account {
             proxy_ip: String::new(),
             proxy_checked_at: 0,
             proxy_checking: false,
+            last_auto_approve_at: 0,
+            last_auto_approve_action: String::new(),
         }
     }
 }
@@ -621,6 +947,9 @@ struct Store {
     sidebar_collapsed: bool,
     #[serde(default = "default_github_repo")]
     github_repo: String,
+    /// Persetujuan otomatis permintaan Muse yang aman (default mati).
+    #[serde(default)]
+    auto_approve: bool,
 }
 
 fn default_true() -> bool { true }
@@ -999,6 +1328,7 @@ fn load_store(dir: &PathBuf) -> Store {
         proxy_local_port: 1081,
         sidebar_collapsed: false,
         github_repo: default_github_repo(),
+        auto_approve: false,
     }
 }
 
@@ -1166,6 +1496,8 @@ struct App {
     proxy_pubkey: String,
     proxy_password: String,
     proxy_log: Vec<String>,
+    /// Penghitung tick event loop untuk memicu scan berkala webview akun.
+    scan_tick: u64,
 }
 
 impl App {
@@ -1209,6 +1541,7 @@ impl App {
             "proxy_active": self.proxy_active,
             "proxy_log": self.proxy_log,
             "sidebar_collapsed": self.store.sidebar_collapsed,
+            "auto_approve": self.store.auto_approve,
         })
         .to_string()
     }
@@ -1301,8 +1634,14 @@ impl App {
         let _ = std::fs::create_dir_all(&account_dir);
         let mut context = WebContext::new(Some(account_dir));
         let (w, h) = logical_size(&self.window);
-        let script = DETECTION_JS.replace("__ACCOUNT_ID__", id);
+        let script = DETECTION_JS
+            .replace("__ACCOUNT_ID__", id)
+            .replace(
+                "__AUTO_APPROVE__",
+                if self.store.auto_approve { "true" } else { "false" },
+            );
         let mut builder = WebViewBuilder::new_with_web_context(&mut context);
+        #[cfg(windows)]
         if self.store.proxy_enabled && self.proxy_active {
             builder = builder.with_additional_browser_args(&format!(
                 "--proxy-server=socks5://127.0.0.1:{}", self.store.proxy_local_port
@@ -1440,6 +1779,24 @@ impl App {
         if changed {
             save_store(&self.dir, &self.store);
             self.push_state();
+        }
+    }
+
+    fn apply_auto_approve(&self) {
+        let script = format!(
+            "window.__museSetAutoApprove && window.__museSetAutoApprove({});",
+            if self.store.auto_approve { "true" } else { "false" }
+        );
+        for view in self.views.values() {
+            let _ = view.evaluate_script(&script);
+        }
+    }
+
+    fn request_scans(&self) {
+        for view in self.views.values() {
+            let _ = view.evaluate_script(
+                "window.__museMultiScan && window.__museMultiScan();",
+            );
         }
     }
 
@@ -1673,13 +2030,60 @@ impl App {
                 }
                 self.push_state();
             }
+            Some("toggle_auto_approve") | Some("set_auto_approve") => {
+                let value = msg["value"]
+                    .as_bool()
+                    .unwrap_or(!self.store.auto_approve);
+                if self.store.auto_approve != value {
+                    self.store.auto_approve = value;
+                    save_store(&self.dir, &self.store);
+                    self.apply_auto_approve();
+                    self.log_proxy(if value {
+                        "Auto-approve diaktifkan."
+                    } else {
+                        "Auto-approve dimatikan."
+                    });
+                    self.push_state();
+                }
+            }
+            Some("auto_approve_event") => {
+                let id = msg["id"].as_str().unwrap_or("").to_string();
+                let event = msg["event"].as_str().unwrap_or("").to_string();
+                let action = msg["action"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
+                let mut acted = false;
+                if event == "acted" {
+                    if let Some(acc) =
+                        self.store.accounts.iter_mut().find(|a| a.id == id)
+                    {
+                        acc.last_auto_approve_at = now_unix();
+                        acc.last_auto_approve_action = action.clone();
+                        acted = true;
+                    }
+                    if acted {
+                        save_store(&self.dir, &self.store);
+                    }
+                }
+                if acted {
+                    let label = self
+                        .store
+                        .accounts
+                        .iter()
+                        .find(|a| a.id == id)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| id.clone());
+                    self.log_proxy(&format!("Auto-approve: {label} -> {action}"));
+                    self.push_state();
+                }
+            }
             Some("refresh") => {
                 // Minta semua webview akun memindai ulang identitasnya.
-                for view in self.views.values() {
-                    let _ = view.evaluate_script(
-                        "window.__museMultiScan && window.__museMultiScan();",
-                    );
-                }
+                self.request_scans();
                 self.push_state();
             }
             Some("reload") => {
@@ -1798,6 +2202,7 @@ fn main() {
         proxy_pubkey,
         proxy_password: String::new(),
         proxy_log: Vec::new(),
+        scan_tick: 0,
     };
 
     event_loop.run(move |event, _, control_flow| {
@@ -1808,6 +2213,12 @@ fn main() {
             Event::NewEvents(StartCause::Init) => app.init(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 app.refresh_update();
+                // Webview tersembunyi bisa men-throttle timer JS; dorong scan
+                // identitas/usage dari sisi Rust tiap ~30 detik.
+                app.scan_tick = app.scan_tick.wrapping_add(1);
+                if app.scan_tick % 2 == 0 {
+                    app.request_scans();
+                }
             }
             Event::UserEvent(UserEvent::ReloadUi) => {
                 app.reload_ui();
