@@ -2071,6 +2071,28 @@ enum UserEvent {
     UpdateCheck(UpdateCheckResult),
 }
 
+fn ui_event_handler_name(name: &str) -> String {
+    let mut out = String::from("on");
+    for part in name.split('_').filter(|p| !p.is_empty()) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+/// Kontrak Rust -> UI: panggil `window.on<CamelCase>` (mis. onApprovalActionResult)
+/// dan tetap kirim CustomEvent snake_case sebagai jalur cadangan.
+fn ui_event_script(name: &str, payload: &serde_json::Value) -> String {
+    let handler = ui_event_handler_name(name);
+    let js = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
+    format!(
+        "(function(){{var p={js};try{{if(typeof window.{handler}==='function')window.{handler}(p);}}catch(e){{}}try{{window.dispatchEvent(new CustomEvent('{name}',{{detail:p}}));}}catch(e){{}}}})();"
+    )
+}
+
 fn version_newer(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
         s.trim_start_matches('v').split('.')
@@ -3149,10 +3171,7 @@ impl App {
     }
 
     fn emit_ui_event(&self, name: &str, payload: &serde_json::Value) {
-        let js = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
-        let script = format!(
-            "(function(){{var p={js};try{{if(window.{name})window.{name}(p);}}catch(e){{}}try{{window.dispatchEvent(new CustomEvent('{name}',{{detail:p}}));}}catch(e){{}}}})();"
-        );
+        let script = ui_event_script(name, payload);
         self.ui_eval(&script);
     }
 
@@ -3270,12 +3289,17 @@ impl App {
         self.broadcast_seen.insert(bid.clone());
         if self.active_broadcast.is_some() {
             self.log_proxy(&format!("[broadcast] {bid} ditolak: masih ada broadcast aktif"));
-            for id in ids {
+            let total = ids.len();
+            for id in &ids {
                 self.emit_ui_event("broadcast_progress", &serde_json::json!({
                     "broadcastId": bid, "accountId": id, "status": "failed",
                     "detail": "Masih ada broadcast lain yang berjalan"
                 }));
             }
+            self.emit_ui_event("broadcast_done", &serde_json::json!({
+                "broadcastId": bid, "sent": 0, "skipped": 0, "failed": total, "total": total,
+                "status": "failed", "detail": "Masih ada broadcast lain yang berjalan"
+            }));
             return;
         }
         let count = ids.len();
@@ -4930,16 +4954,149 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
     }
 
     #[test]
+    fn ui_event_names_map_to_dashboard_handlers() {
+        assert_eq!(ui_event_handler_name("approval_action_result"), "onApprovalActionResult");
+        assert_eq!(ui_event_handler_name("broadcast_progress"), "onBroadcastProgress");
+        assert_eq!(ui_event_handler_name("broadcast_reply"), "onBroadcastReply");
+        assert_eq!(ui_event_handler_name("broadcast_done"), "onBroadcastDone");
+        let script = ui_event_script("broadcast_done", &serde_json::json!({"broadcastId":"b1"}));
+        assert!(script.contains("window.onBroadcastDone(p)"), "{script}");
+        assert!(!script.contains("window.broadcast_done"), "{script}");
+    }
+
+    #[test]
     fn dashboard_handles_approval_result_and_broadcast_done() {
         let html = include_str!("dashboard.html");
-        assert!(html.contains("window.onApprovalActionResult = function"), "listener approval_action_result hilang");
-        assert!(html.contains("window.onBroadcastDone = function"), "listener broadcast_done hilang");
-        assert!(html.contains("type: 'approval_action'"), "aksi approval tidak dikirim");
-        assert!(html.contains("requestId: reqId"), "requestId tidak dikirim ke backend");
-        assert!(html.contains("apRestoreButton(btn)"), "tombol tidak dipulihkan saat gagal");
-        assert!(html.contains("approvalCenterMsg"), "pesan gagal approval tidak ada");
-        assert!(html.contains("b.sending = false"), "progres broadcast tidak ditutup");
+        let dashboard_js = extract_between(html, "<script>", "</script>");
+        let dashboard_json = serde_json::to_string(dashboard_js).unwrap();
+        let approval_evt = ui_event_script(
+            "approval_action_result",
+            &serde_json::json!({
+                "type": "approval_action_result",
+                "accountId": "acc1", "index": 0, "decision": "approve",
+                "requestId": "ap-1700000000000-123456", "status": "ok"
+            }),
+        );
+        let progress_evt = ui_event_script(
+            "broadcast_progress",
+            &serde_json::json!({
+                "broadcastId": "b1", "accountId": "acc1", "status": "sent", "detail": "ok"
+            }),
+        );
+        let reply_evt = ui_event_script(
+            "broadcast_reply",
+            &serde_json::json!({
+                "broadcastId": "b1", "accountId": "acc1", "messageIds": ["m1"]
+            }),
+        );
+        let done_evt = ui_event_script(
+            "broadcast_done",
+            &serde_json::json!({
+                "broadcastId": "b1", "sent": 1, "skipped": 0, "failed": 1, "total": 2,
+                "status": "failed", "detail": "Masih ada broadcast lain yang berjalan"
+            }),
+        );
+        let harness = r#"
+const ipc = [];
+class El {
+  constructor(id) {
+    this.id = id || ''; this.attrs = {}; this.children = []; this.style = {};
+    this.className = ''; this.textContent = ''; this.innerHTML = ''; this.value = '';
+    this.checked = false; this.disabled = false; this.isConnected = true;
+    this.parentNode = null; this.onclick = null; this.onchange = null;
+    this.classList = { toggle() {}, add() {}, remove() {}, contains() { return false; } };
+  }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener() {}
+  appendChild(c) { this.children.push(c); if (c) c.parentNode = this; return c; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  closest() { return null; }
+  focus() {}
+}
+const els = {};
+global.window = global;
+global.CustomEvent = class { constructor(type, opts) { this.type = type; this.detail = opts && opts.detail; } };
+global.document = {
+  body: new El('body'),
+  getElementById(id) { if (!els[id]) els[id] = new El(id); return els[id]; },
+  createElement() { return new El(); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  contains() { return true; },
+  addEventListener() {}
+};
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+Date.now = () => 1700000000000;
+Math.random = () => 0.123456;
+"#;
+        let script = format!(
+            "{harness}\neval({dashboard_json});\n\
+window.__lastState = {{ accounts: [{{ id: 'acc1', name: 'Akun Satu', approval_status: 'pending' }}] }};\n\
+window.onPendingApprovals([{{ accountId: 'acc1', items: [{{ title: 'Postingan' }}] }}]);\n\
+function mkBtn(action, label) {{\n\
+  const b = new El(); b.attrs['data-ap-action'] = action; b.attrs['data-ap-account'] = 'acc1'; b.attrs['data-ap-index'] = '0';\n\
+  b.textContent = label; b.closest = (sel) => sel === '[data-ap-action]' ? b : null; return b;\n\
+}}\n\
+const approveBtn = mkBtn('approve', 'Setujui');\n\
+const denyBtn = mkBtn('deny', 'Tolak');\n\
+const parent = {{ querySelectorAll() {{ return [approveBtn, denyBtn]; }} }};\n\
+approveBtn.parentNode = parent; denyBtn.parentNode = parent;\n\
+const apListEl = document.getElementById('approvalCenterList');\n\
+apListEl.onclick({{ target: approveBtn }});\n\
+const afterClick = {{ msg: JSON.stringify(ipc), btnText: approveBtn.textContent, btnDisabled: approveBtn.disabled }};\n\
+{approval_evt}\n\
+const afterApproval = {{\n\
+  badgeStatus: window.__lastState.accounts[0].approval_status,\n\
+  btnText: approveBtn.textContent, btnDisabled: approveBtn.disabled,\n\
+  msg: document.getElementById('approvalCenterMsg').textContent,\n\
+  pending: Object.keys(window.__apPending || {{}}).length\n\
+}};\n\
+window.__bcast = {{ activeId: 'b1', lastDoneId: null, targetIds: ['acc1', 'acc2'], progress: {{}}, replies: [], sending: true, sel: {{}}, timer: null }};\n\
+{progress_evt}\n\
+{reply_evt}\n\
+const midBroadcast = {{ prog: window.__bcast.progress, replies: window.__bcast.replies, sending: window.__bcast.sending }};\n\
+{done_evt}\n\
+const afterBroadcast = {{\n\
+  sending: window.__bcast.sending, activeId: window.__bcast.activeId,\n\
+  prog: window.__bcast.progress, replies: window.__bcast.replies,\n\
+  msg: document.getElementById('broadcastMsg').textContent\n\
+}};\n\
+setTimeout(() => console.log(JSON.stringify({{ afterClick, afterApproval, midBroadcast, afterBroadcast, ipc }})), 50);"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+
+        // Klik tombol approval mengirim request dan mengunci tombol.
+        let after_click = &v["afterClick"];
+        let click_ipc: Vec<serde_json::Value> = serde_json::from_str(after_click["msg"].as_str().unwrap()).unwrap();
+        let sent_action = click_ipc.iter().find(|m| m["type"] == "approval_action").expect("approval_action tidak terkirim");
+        assert_eq!(sent_action["requestId"], "ap-1700000000000-123456", "{raw}");
+        assert_eq!(sent_action["decision"], "approve", "{raw}");
+        assert_eq!(after_click["btnText"], "Terkirim…", "{raw}");
+        assert_eq!(after_click["btnDisabled"], true, "{raw}");
+
+        // Event Rust -> UI benar-benar memanggil onApprovalActionResult dan memulihkan tombol + badge.
+        assert_eq!(v["afterApproval"]["badgeStatus"], "acted", "{raw}");
+        assert_eq!(v["afterApproval"]["btnText"], "Setujui", "{raw}");
+        assert_eq!(v["afterApproval"]["btnDisabled"], false, "{raw}");
+        assert_eq!(v["afterApproval"]["pending"], 0, "{raw}");
+        assert!(v["afterApproval"]["msg"].as_str().unwrap().starts_with("Berhasil: permintaan disetujui"), "{raw}");
+
+        // Event broadcast memanggil onBroadcastProgress / onBroadcastReply / onBroadcastDone.
+        assert_eq!(v["midBroadcast"]["prog"]["acc1"]["status"], "sent", "{raw}");
+        assert_eq!(v["midBroadcast"]["replies"][0]["messageIds"][0], "m1", "{raw}");
+        assert_eq!(v["midBroadcast"]["sending"], true, "{raw}");
+        assert_eq!(v["afterBroadcast"]["sending"], false, "{raw}");
+        assert!(v["afterBroadcast"]["activeId"].is_null(), "{raw}");
+        assert_eq!(v["afterBroadcast"]["prog"]["acc2"]["status"], "failed", "{raw}");
+        let bmsg = v["afterBroadcast"]["msg"].as_str().unwrap();
+        assert!(bmsg.contains("Broadcast selesai: 1 terkirim, 0 dilewati, 1 gagal."), "{raw}");
+        assert!(bmsg.contains("Masih ada broadcast lain yang berjalan"), "{raw}");
     }
+
     #[test]
     fn broadcast_tally_reports_sent_skipped_failed() {
         let mut results = HashMap::new();

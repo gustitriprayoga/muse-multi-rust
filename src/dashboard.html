@@ -450,7 +450,7 @@
           <input id="pxPassword" placeholder="Password SSH (disimpan lokal, kosongkan bila tetap)" type="password" style="grid-column:span 2">
         </div>
         <div class="pxactions"><button id="pxSave" class="save">Simpan &amp; Nyalakan Proxy</button></div>
-        <div class="note" style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.5">Password hanya dipakai selama app jalan dan tidak disimpan.</div>
+        <div class="note" style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.5">Password disimpan lokal di accounts.json dan tidak dikirim ke log/UI.</div>
       </details>
       <div id="proxyMsg"></div>
       <div class="log-wrap">
@@ -902,7 +902,8 @@
       c = { sent: p.sent, skipped: p.skipped, failed: p.failed, pending: 0,
             total: (typeof p.total === 'number') ? p.total : (p.sent + p.skipped + p.failed) };
     }
-    bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.',
+    bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.' +
+      (p.detail ? ' ' + p.detail : ''),
       c.failed > 0 ? 'error' : 'ok');
     renderBroadcastResults();
   };
