@@ -6,8 +6,7 @@ enum class UpdateDecision {
     UP_TO_DATE,
     DOWNLOAD,
     ALREADY_DOWNLOADED,
-    OFFLINE,
-    CHECK_LATER
+    OFFLINE
 }
 
 data class ReleaseInfo(
@@ -24,21 +23,15 @@ data class ReleaseInfo(
  * dari versi terpasang dan belum pernah diunduh.
  */
 object UpdateLogic {
-    const val DAY_MS = 24L * 60L * 60L * 1000L
 
+    /** Cek hanya dipicu tombol; tidak ada throttle waktu atau pengecekan otomatis. */
     fun decide(
         installedCode: Int,
         latestCode: Int?,
         downloadedCode: Int,
-        online: Boolean,
-        nowMillis: Long,
-        lastCheckAt: Long,
-        force: Boolean
+        online: Boolean
     ): UpdateDecision {
         if (!online) return UpdateDecision.OFFLINE
-        if (!force && lastCheckAt > 0L && nowMillis - lastCheckAt < DAY_MS) {
-            return UpdateDecision.CHECK_LATER
-        }
         if (latestCode == null || latestCode <= installedCode) return UpdateDecision.UP_TO_DATE
         if (latestCode == downloadedCode) return UpdateDecision.ALREADY_DOWNLOADED
         return UpdateDecision.DOWNLOAD

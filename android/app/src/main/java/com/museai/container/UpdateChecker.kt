@@ -31,6 +31,7 @@ class UpdateChecker(context: Context) {
         val availableVersion: String = "",
         val availableCode: Int? = null,
         val apkFile: File? = null,
+        val pendingRelease: ReleaseInfo? = null,
         val message: String = "",
         val failed: Boolean = false
     )
@@ -45,46 +46,19 @@ class UpdateChecker(context: Context) {
         }
     }
 
-    fun check(force: Boolean, onState: (State) -> Unit = {}) {
-        val now = System.currentTimeMillis()
-        val lastCheckAt = prefs.getLong(KEY_LAST_CHECK, 0L)
-        val downloadedCode = prefs.getInt(KEY_DOWNLOADED_CODE, 0)
-        val installed = installedVersionCode()
-        val cachedVersion = prefs.getString(KEY_AVAILABLE_VERSION, "").orEmpty()
-        val cachedCode = prefs.getInt(KEY_AVAILABLE_CODE, 0).takeIf { it > 0 }
-
-        if (!force && lastCheckAt > 0L && now - lastCheckAt < UpdateLogic.DAY_MS) {
-            val file = downloadedFile(downloadedCode)
-            val cachedApk = file.takeIf { downloadedCode > installed && it.exists() }
-            onState(
-                State(
-                    checking = false,
-                    availableVersion = cachedVersion,
-                    availableCode = cachedCode,
-                    apkFile = cachedApk,
-                    message = when {
-                        cachedApk != null -> "Update $cachedVersion siap dipasang."
-                        cachedCode != null && cachedCode > installed -> "Update $cachedVersion tersedia."
-                        else -> "Sudah versi terbaru."
-                    }
-                )
-            )
-            return
-        }
-
+    /** Hanya dipanggil dari tombol Cek Update; tidak ada pengecekan otomatis. */
+    fun check(onState: (State) -> Unit = {}) {
         onState(State(checking = true, message = "Memeriksa update…"))
         Thread {
-            val state = runCatching { fetchAndDecide(force) }.getOrElse { err ->
+            val state = runCatching { fetchAndDecide() }.getOrElse { err ->
                 State(checking = false, message = "Cek update gagal: ${err.message ?: "tidak diketahui"}", failed = true)
             }
-            prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
             if (state.apkFile != null) notifyAvailable(state)
             android.os.Handler(appContext.mainLooper).post { onState(state) }
         }.apply { isDaemon = true }.start()
     }
 
-    private fun fetchAndDecide(force: Boolean): State {
-        val now = System.currentTimeMillis()
+    private fun fetchAndDecide(): State {
         val installed = installedVersionCode()
         val downloadedCode = prefs.getInt(KEY_DOWNLOADED_CODE, 0)
         val conn = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
@@ -126,10 +100,7 @@ class UpdateChecker(context: Context) {
                 installedCode = installed,
                 latestCode = release.versionCode,
                 downloadedCode = downloadedCode,
-                online = true,
-                nowMillis = now,
-                lastCheckAt = 0L,
-                force = force
+                online = true
             )
             return when (decision) {
                 UpdateDecision.UP_TO_DATE -> State(
@@ -139,7 +110,6 @@ class UpdateChecker(context: Context) {
                     message = "Sudah versi terbaru."
                 )
                 UpdateDecision.OFFLINE -> State(checking = false, message = "Tidak ada koneksi.", failed = true)
-                UpdateDecision.CHECK_LATER -> State(checking = false, message = "Sudah dicek hari ini.")
                 UpdateDecision.ALREADY_DOWNLOADED -> {
                     val existing = downloadedFile(downloadedCode)
                     if (existing.exists()) {
@@ -151,14 +121,39 @@ class UpdateChecker(context: Context) {
                             message = "Update ${release.versionName} sudah terunduh."
                         )
                     } else {
-                        download(release, installed, downloadedCode)
+                        State(
+                            checking = false,
+                            availableVersion = release.versionName,
+                            availableCode = release.versionCode,
+                            pendingRelease = release,
+                            message = "Update ${release.versionName} tersedia. Tekan Unduh & Pasang."
+                        )
                     }
                 }
-                UpdateDecision.DOWNLOAD -> download(release, installed, downloadedCode)
+                UpdateDecision.DOWNLOAD -> State(
+                    checking = false,
+                    availableVersion = release.versionName,
+                    availableCode = release.versionCode,
+                    pendingRelease = release,
+                    message = "Update ${release.versionName} tersedia. Tekan Unduh & Pasang."
+                )
             }
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** Dipicu tombol Unduh & Pasang: unduh sekali, verifikasi SHA256, siap dipasang. */
+    fun downloadAndPrepare(release: ReleaseInfo, onState: (State) -> Unit = {}) {
+        onState(State(checking = true, message = "Mengunduh update…"))
+        Thread {
+            val state = runCatching {
+                download(release, installedVersionCode(), prefs.getInt(KEY_DOWNLOADED_CODE, 0))
+            }.getOrElse { err ->
+                State(checking = false, message = "Unduh gagal: ${err.message ?: "tidak diketahui"}", failed = true)
+            }
+            android.os.Handler(appContext.mainLooper).post { onState(state) }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun download(release: ReleaseInfo, installed: Int, downloadedCode: Int): State {
@@ -301,7 +296,6 @@ class UpdateChecker(context: Context) {
         private const val RELEASE_API =
             "https://api.github.com/repos/gustitriprayoga/muse-multi-rust/releases/latest"
         private const val PREFS = "muse_updates"
-        private const val KEY_LAST_CHECK = "lastCheckAt"
         private const val KEY_DOWNLOADED_CODE = "downloadedVersionCode"
         private const val KEY_AVAILABLE_VERSION = "availableVersionName"
         private const val KEY_AVAILABLE_CODE = "availableVersionCode"

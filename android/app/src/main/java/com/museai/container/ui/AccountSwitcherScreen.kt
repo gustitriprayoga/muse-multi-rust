@@ -658,14 +658,14 @@ private fun UpdateCheckCard(
                 color = MuseColors.Ink
             )
             Text(
-                text = status.ifBlank { "Cek rilis maksimal sekali per hari, atau tekan Cek Update." },
+                text = status.ifBlank { "Pemeriksaan hanya berjalan saat tombol Cek Update ditekan." },
                 style = MaterialTheme.typography.bodySmall,
                 color = MuseColors.TextSecondary
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DataToolButton("Cek Update", onCheckUpdate, Modifier.weight(1f))
                 if (ready) {
-                    DataToolButton("Pasang Update", onInstallUpdate, Modifier.weight(1f))
+                    DataToolButton("Unduh & Pasang", onInstallUpdate, Modifier.weight(1f))
                 }
             }
         }

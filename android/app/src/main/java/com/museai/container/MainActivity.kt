@@ -200,6 +200,7 @@ class MainActivity : ComponentActivity() {
     private var updateStatus by mutableStateOf("")
     private var updateApkReady by mutableStateOf(false)
     private var pendingUpdateApk: File? = null
+    private var pendingUpdateRelease: ReleaseInfo? = null
     private var accountRegions by mutableStateOf<Map<String, RegionInfo>>(emptyMap())
     private val regionApplied = mutableSetOf<String>()
 
@@ -228,7 +229,6 @@ class MainActivity : ComponentActivity() {
         accountRepository = AccountRepository(this)
         telemetryCollector = TelemetryCollector(this)
         updateChecker = UpdateChecker(this)
-        checkForUpdates(force = false)
         accounts = accountRepository.loadAccounts()
         groups = accountRepository.loadGroups()
         roomMessages = accountRepository.loadMessages().map { it.copy(text = cleanDisplayText(it.text)) }
@@ -376,7 +376,7 @@ class MainActivity : ComponentActivity() {
                         },
                         updateStatus = updateStatus,
                         updateReady = updateApkReady,
-                        onCheckUpdate = { checkForUpdates(force = true) },
+                        onCheckUpdate = { checkForUpdates() },
                         onInstallUpdate = { installPendingUpdate() }
                     )
 
@@ -520,17 +520,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkForUpdates(force: Boolean) {
+    private fun checkForUpdates() {
         if (!::updateChecker.isInitialized) return
-        updateChecker.check(force) { state ->
+        updateChecker.check { state ->
             updateStatus = state.message
-            updateApkReady = state.apkFile != null
+            updateApkReady = state.apkFile != null || state.pendingRelease != null
             pendingUpdateApk = state.apkFile
+            pendingUpdateRelease = state.pendingRelease
         }
     }
 
     private fun installPendingUpdate() {
-        val apk = pendingUpdateApk ?: return
+        val apk = pendingUpdateApk
+        if (apk == null || !apk.exists()) {
+            val release = pendingUpdateRelease
+            if (release != null) {
+                updateChecker.downloadAndPrepare(release) { state ->
+                    updateStatus = state.message
+                    updateApkReady = state.apkFile != null
+                    pendingUpdateApk = state.apkFile
+                    pendingUpdateRelease = state.pendingRelease
+                    if (state.apkFile != null) {
+                        pendingUpdateApk = state.apkFile
+                        proceedInstall(state.apkFile)
+                    }
+                }
+            } else {
+                updateStatus = "File update tidak ditemukan, tekan Cek Update."
+                updateApkReady = false
+            }
+            return
+        }
+        proceedInstall(apk)
+    }
+
+    private fun proceedInstall(apk: File) {
         if (!apk.exists()) {
             updateStatus = "File update tidak ditemukan, cek ulang."
             updateApkReady = false

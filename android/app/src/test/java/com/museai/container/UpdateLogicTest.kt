@@ -6,17 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateLogicTest {
-    private val day = UpdateLogic.DAY_MS
-
     @Test
     fun sameVersionDoesNotDownload() {
         assertEquals(
             UpdateDecision.UP_TO_DATE,
-            UpdateLogic.decide(19, 19, 0, true, 10 * day, 0, false)
+            UpdateLogic.decide(19, 19, 0, true)
         )
         assertEquals(
             UpdateDecision.UP_TO_DATE,
-            UpdateLogic.decide(19, 18, 0, true, 10 * day, 0, true)
+            UpdateLogic.decide(19, 18, 0, true)
         )
     }
 
@@ -24,11 +22,11 @@ class UpdateLogicTest {
     fun newerVersionDownloadsOnce() {
         assertEquals(
             UpdateDecision.DOWNLOAD,
-            UpdateLogic.decide(19, 20, 0, true, 10 * day, 0, false)
+            UpdateLogic.decide(19, 20, 0, true)
         )
         assertEquals(
             UpdateDecision.ALREADY_DOWNLOADED,
-            UpdateLogic.decide(19, 20, 20, true, 10 * day, 0, false)
+            UpdateLogic.decide(19, 20, 20, true)
         )
     }
 
@@ -36,19 +34,7 @@ class UpdateLogicTest {
     fun offlineDoesNotRetry() {
         assertEquals(
             UpdateDecision.OFFLINE,
-            UpdateLogic.decide(19, 20, 0, false, 10 * day, 0, true)
-        )
-    }
-
-    @Test
-    fun checkIsThrottledToOncePerDay() {
-        assertEquals(
-            UpdateDecision.CHECK_LATER,
-            UpdateLogic.decide(19, 20, 0, true, 10 * day + 1000, 10 * day, false)
-        )
-        assertEquals(
-            UpdateDecision.DOWNLOAD,
-            UpdateLogic.decide(19, 20, 0, true, 11 * day + 1, 10 * day, false)
+            UpdateLogic.decide(19, 20, 0, false)
         )
     }
 
@@ -84,7 +70,7 @@ class UpdateLogicTest {
         val release = UpdateLogic.parseRelease(json)
         // Tanpa versionCode eksplisit, jangan menebak dari versionName.
         assertNull(release?.versionCode)
-        assertEquals(UpdateDecision.UP_TO_DATE, UpdateLogic.decide(19, release?.versionCode, 0, true, 10 * day, 0, true))
+        assertEquals(UpdateDecision.UP_TO_DATE, UpdateLogic.decide(19, release?.versionCode, 0, true))
         assertNull(release?.sha256)
         val notes = "No checksum here"
         assertNull(UpdateLogic.sha256FromText(notes))
