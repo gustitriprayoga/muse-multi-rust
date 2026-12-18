@@ -3187,11 +3187,79 @@ fn record_broadcast_done_log(
 struct BroadcastJob {
     id: String,
     text: String,
+    /// Teks khusus per akun (dipakai relay antar akun).
+    texts: HashMap<String, String>,
     queue: Vec<String>,
+    /// Semua akun peserta, tetap disimpan walau antrean sudah habis.
+    members: Vec<String>,
     current: Option<BroadcastCurrent>,
     next_allowed_at: u64,
     /// Status terakhir per akun: queued | sent | skipped | failed.
     results: HashMap<String, String>,
+    /// Balasan terakhir per akun untuk bahan relay putaran berikutnya.
+    replies: HashMap<String, String>,
+    relay: bool,
+    max_hops: u32,
+    hop: u32,
+}
+
+impl BroadcastJob {
+    fn text_for(&self, id: &str) -> String {
+        self.texts
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| self.text.clone())
+    }
+}
+
+/// Opsi relay dari UI. Default mati; batas putaran 1-3, default 2.
+fn parse_relay_options(msg: &serde_json::Value) -> (bool, u32) {
+    let relay = msg["relay"].as_bool().unwrap_or(false);
+    let hops = msg["maxHops"].as_u64().unwrap_or(2).clamp(1, 3) as u32;
+    (relay, hops)
+}
+
+/// Susun pesan relay per akun: setiap akun menerima balasan akun lain saja,
+/// bukan balasannya sendiri. Panjang tiap balasan dibatasi agar prompt wajar.
+fn relay_texts(
+    members: &[String],
+    replies: &HashMap<String, String>,
+    labels: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for target in members {
+        let mut body = String::new();
+        for source in members {
+            if source == target {
+                continue;
+            }
+            let Some(reply) = replies.get(source).map(|s| s.trim()).filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let label = labels
+                .get(source)
+                .cloned()
+                .unwrap_or_else(|| source.clone());
+            let clipped: String = reply.chars().take(1200).collect();
+            body.push_str(&format!("{label}: {clipped}\n"));
+            if body.chars().count() >= 4000 {
+                break;
+            }
+        }
+        if body.trim().is_empty() {
+            continue;
+        }
+        let text: String = format!(
+            "Pesan dari akun lain di grup:\n{}\nTanggapi sebagai akunmu sendiri. Jangan ulangi kalimat yang sama; maksimal 3 kalimat.",
+            body.trim()
+        )
+        .chars()
+        .take(4500)
+        .collect();
+        out.insert(target.clone(), text);
+    }
+    out
 }
 
 struct App {
@@ -4033,6 +4101,22 @@ impl App {
             }));
             return;
         }
+        let (relay, max_hops) = parse_relay_options(msg);
+        self.start_broadcast_job(bid, text, ids, HashMap::new(), relay, max_hops, 0);
+    }
+
+    /// Mulai satu job broadcast/relay. Dipakai pesan user (hop 0) dan
+    /// putaran relay berikutnya (texts berisi prompt per akun).
+    fn start_broadcast_job(
+        &mut self,
+        bid: String,
+        text: String,
+        ids: Vec<String>,
+        texts: HashMap<String, String>,
+        relay: bool,
+        max_hops: u32,
+        hop: u32,
+    ) {
         let count = ids.len();
         let wa_labels: Vec<(String, String, String)> = ids
             .iter()
@@ -4051,25 +4135,37 @@ impl App {
         self.active_broadcast = Some(BroadcastJob {
             id: bid.clone(),
             text,
-            queue: ids,
+            texts: texts.clone(),
+            queue: ids.clone(),
+            members: ids.clone(),
             current: None,
             next_allowed_at: 0,
             results,
+            replies: HashMap::new(),
+            relay,
+            max_hops,
+            hop,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
         let log_start = self.global_log.entries.len();
         record_broadcast_send_log(&mut self.global_log, now_unix(), &bid, count, &wa_labels);
         self.copy_global_log_from(log_start);
         self.global_log_dirty = true;
+        if relay {
+            self.log_global(
+                "info",
+                "broadcast",
+                &bid,
+                "",
+                "relay_start",
+                &format!("relay antar akun aktif, putaran {hop}/{max_hops}"),
+            );
+        }
         // "Lock sesi": bangunkan webview akun terpilih di luar layar supaya
         // sesi/halaman sudah siap sebelum gilirannya. Dilakukan bertahap
         // (3 akun awal, sisanya menyusul di tick) agar puluhan akun tidak
         // sekaligus memakan memori.
-        let warm_ids: Vec<String> = self
-            .active_broadcast
-            .as_ref()
-            .map(|job| job.queue.iter().take(3).cloned().collect())
-            .unwrap_or_default();
+        let warm_ids: Vec<String> = ids.iter().take(3).cloned().collect();
         for id in &warm_ids {
             self.broadcast_warm.insert(id.clone());
             let existed = self.views.contains_key(id);
@@ -4099,6 +4195,15 @@ impl App {
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": id, "status": "queued", "detail": wa
             }));
+            if relay && hop > 0 {
+                if let Some(prompt) = texts.get(id) {
+                    // Tampilkan sebagai pesan relay di thread Grup Chat.
+                    self.emit_ui_event("broadcast_relay", &serde_json::json!({
+                        "broadcastId": bid, "accountId": id, "hop": hop,
+                        "maxHops": max_hops, "text": prompt
+                    }));
+                }
+            }
         }
         self.flush_global_log(false);
         self.broadcast_tick();
@@ -4232,6 +4337,9 @@ impl App {
             if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
                 job.current = None;
                 job.next_allowed_at = now + 3;
+                if !text.trim().is_empty() {
+                    job.replies.insert(acc.clone(), text.clone());
+                }
                 matched = true;
             }
         }
@@ -4251,6 +4359,66 @@ impl App {
             self.broadcast_warm.remove(&acc);
             self.show_current();
         }
+    }
+
+    /// Hentikan relay berjalan (tombol Stop di Grup Chat). Broadcast biasa tidak
+/// dibatalkan lewat jalur ini.
+    fn stop_relay(&mut self) {
+        let Some(job) = self.active_broadcast.take() else {
+            self.log_global(
+                "warn",
+                "broadcast",
+                "",
+                "",
+                "relay_stop",
+                "relay_stop diabaikan: tidak ada broadcast berjalan",
+            );
+            return;
+        };
+        if !job.relay {
+            let id = job.id.clone();
+            self.active_broadcast = Some(job);
+            self.log_global(
+                "warn",
+                "broadcast",
+                &id,
+                "",
+                "relay_stop",
+                "relay_stop diabaikan: broadcast ini bukan relay",
+            );
+            return;
+        }
+        let (sent, skipped, failed, total) = broadcast_tally(&job.results);
+        for view in self.views.values() {
+            let _ = view.evaluate_script(
+                "window.__museBroadcastCancel && window.__museBroadcastCancel();",
+            );
+        }
+        self.broadcast_warm.clear();
+        self.log_proxy(&format!(
+            "[broadcast] {} relay dihentikan user: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})",
+            job.id
+        ));
+        self.log_global(
+            "warn",
+            "broadcast",
+            &job.id,
+            "",
+            "relay_stop",
+            &format!("relay dihentikan user pada putaran {}/{}", job.hop, job.max_hops),
+        );
+        self.emit_ui_event("broadcast_done", &serde_json::json!({
+            "broadcastId": job.id,
+            "sent": sent,
+            "skipped": skipped,
+            "failed": failed,
+            "total": total,
+            "relay": true,
+            "hop": job.hop,
+            "maxHops": job.max_hops,
+            "stopped": true
+        }));
+        self.show_current();
     }
 
     fn broadcast_tick(&mut self) {
@@ -4279,7 +4447,6 @@ impl App {
         let mut stage_logs: Vec<(String, String, String, String, String)> = Vec::new();
         let mut restore_view = false;
         if let Some(job) = self.active_broadcast.as_mut() {
-            let job_text = job.text.clone();
             let mut expired: Option<(String, bool, String, u64)> = None;
             let mut retry: Option<String> = None;
             if let Some(cur) = job.current.as_mut() {
@@ -4359,7 +4526,8 @@ impl App {
                 restore_view = true;
             }
             if let Some(acc) = retry {
-                nudge = Some((job.id.clone(), acc, job_text));
+                let text = job.text_for(&acc);
+                nudge = Some((job.id.clone(), acc, text));
             }
             while job.current.is_none() && now >= job.next_allowed_at && !job.queue.is_empty() {
                 let acc_id = job.queue.remove(0);
@@ -4380,7 +4548,8 @@ impl App {
                         "dequeue".into(),
                         "diambil dari antrean, mulai giliran".into(),
                     ));
-                    start = Some((job.id.clone(), acc_id, job.text.clone()));
+                    let text = job.text_for(&acc_id);
+                    start = Some((job.id.clone(), acc_id, text));
                     break;
                 } else {
                     job.results.insert(acc_id.clone(), "skipped".into());
@@ -4431,13 +4600,10 @@ impl App {
             self.dispatch_broadcast_script(&bid, &acc, &text);
         }
         if let Some(bid) = done_id {
-            let results = self
-                .active_broadcast
-                .as_ref()
-                .map(|job| job.results.clone())
-                .unwrap_or_default();
-            let (sent, skipped, failed, total) = broadcast_tally(&results);
-            self.active_broadcast = None;
+            let Some(job) = self.active_broadcast.take() else {
+                return;
+            };
+            let (sent, skipped, failed, total) = broadcast_tally(&job.results);
             self.broadcast_warm.clear();
             self.log_proxy(&format!(
                 "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"
@@ -4460,8 +4626,77 @@ impl App {
                 "sent": sent,
                 "skipped": skipped,
                 "failed": failed,
-                "total": total
+                "total": total,
+                "relay": job.relay,
+                "hop": job.hop,
+                "maxHops": job.max_hops,
+                "relayNext": job.relay
+                    && job.hop < job.max_hops
+                    && !job.replies.is_empty(),
+                "stopped": false
             }));
+            // Relay putaran berikutnya: hanya jalan bila masih ada balasan
+            // dari akun lain dan batas putaran belum tercapai.
+            if job.relay {
+                if job.hop >= job.max_hops {
+                    self.log_global(
+                        "ok",
+                        "broadcast",
+                        &bid,
+                        "",
+                        "relay_done",
+                        &format!("relay selesai: batas {} putaran tercapai", job.max_hops),
+                    );
+                } else {
+                    let labels: HashMap<String, String> = job
+                        .members
+                        .iter()
+                        .map(|id| (id.clone(), self.account_name(id)))
+                        .collect();
+                    let next_texts = relay_texts(&job.members, &job.replies, &labels);
+                    if next_texts.is_empty() {
+                        self.log_global(
+                            "warn",
+                            "broadcast",
+                            &bid,
+                            "",
+                            "relay_skip",
+                            "relay berhenti: tidak ada balasan dari akun lain untuk diteruskan",
+                        );
+                    } else {
+                        let next_hop = job.hop + 1;
+                        let next_bid = format!("{bid}-r{next_hop}");
+                        let members: Vec<String> = job
+                            .members
+                            .iter()
+                            .filter(|id| next_texts.contains_key(*id))
+                            .cloned()
+                            .collect();
+                        let count = members.len();
+                        self.log_global(
+                            "info",
+                            "broadcast",
+                            &next_bid,
+                            "",
+                            "relay_turn",
+                            &format!(
+                                "putaran {next_hop}/{}: balasan diteruskan ke {count} akun",
+                                job.max_hops
+                            ),
+                        );
+                        let max_hops = job.max_hops;
+                        self.start_broadcast_job(
+                            next_bid,
+                            String::new(),
+                            members,
+                            next_texts,
+                            true,
+                            max_hops,
+                            next_hop,
+                        );
+                    }
+                }
+            }
             // Status WhatsApp yang belum diketahui diisi setelah antrean selesai
             // (scrape Settings menolak berjalan saat broadcast aktif).
             let unscraped: Vec<String> = self
@@ -5102,6 +5337,7 @@ impl App {
             Some("broadcast_progress") => self.handle_broadcast_progress(&msg),
             Some("broadcast_reply") => self.handle_broadcast_reply(&msg),
             Some("broadcast_log") => self.handle_broadcast_log(&msg),
+            Some("relay_stop") => self.stop_relay(),
             Some("get_global_log") => {
                 // Dashboard meminta snapshot saat halaman Grup Chat dibuka.
                 self.push_global_log_now();
@@ -6569,6 +6805,67 @@ mod view_mode_tests {
             dashboard.contains("s.mode === 'group_chat'"),
             "dashboard harus punya mode group_chat"
         );
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    #[test]
+    fn relay_options_default_off_and_clamp_hops() {
+        let empty = serde_json::json!({});
+        assert_eq!(parse_relay_options(&empty), (false, 2));
+        let on = serde_json::json!({"relay": true, "maxHops": 9});
+        assert_eq!(parse_relay_options(&on), (true, 3));
+        let low = serde_json::json!({"relay": true, "maxHops": 0});
+        assert_eq!(parse_relay_options(&low), (true, 1));
+    }
+
+    #[test]
+    fn relay_texts_send_other_accounts_replies_not_own() {
+        let members = vec!["acc1".to_string(), "acc5".to_string()];
+        let mut replies = HashMap::new();
+        replies.insert("acc1".to_string(), "Halo dari akun satu".to_string());
+        replies.insert("acc5".to_string(), "Halo dari akun lima".to_string());
+        let mut labels = HashMap::new();
+        labels.insert("acc1".to_string(), "Akun 1".to_string());
+        labels.insert("acc5".to_string(), "Akun 5".to_string());
+        let texts = relay_texts(&members, &replies, &labels);
+        assert_eq!(texts.len(), 2);
+        let to_five = &texts["acc5"];
+        assert!(to_five.contains("Akun 1: Halo dari akun satu"), "{to_five}");
+        assert!(!to_five.contains("Halo dari akun lima"), "{to_five}");
+        assert!(to_five.contains("maksimal 3 kalimat"), "{to_five}");
+        let to_one = &texts["acc1"];
+        assert!(to_one.contains("Akun 5: Halo dari akun lima"), "{to_one}");
+        assert!(!to_one.contains("Halo dari akun satu"), "{to_one}");
+    }
+
+    #[test]
+    fn relay_texts_skip_when_no_other_reply_and_cap_length() {
+        let members = vec!["acc1".to_string(), "acc5".to_string()];
+        let mut replies = HashMap::new();
+        replies.insert("acc1".to_string(), "x".repeat(9000));
+        let labels = HashMap::new();
+        let texts = relay_texts(&members, &replies, &labels);
+        assert!(!texts.contains_key("acc1"));
+        let to_five = &texts["acc5"];
+        assert!(to_five.chars().count() <= 4500, "panjang {}", to_five.chars().count());
+        assert_eq!(
+            relay_texts(&members, &HashMap::new(), &labels).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn relay_ipc_and_events_are_wired_in_main_rs() {
+        let src = include_str!("main.rs");
+        assert!(src.contains(r#"Some("relay_stop")"#), "IPC relay_stop hilang");
+        assert!(src.contains(r#""broadcast_relay""#), "event broadcast_relay hilang");
+        assert!(src.contains(r#""relay_start""#), "stage relay_start hilang");
+        assert!(src.contains(r#""relay_turn""#), "stage relay_turn hilang");
+        assert!(src.contains(r#""relay_done""#), "stage relay_done hilang");
     }
 }
 
