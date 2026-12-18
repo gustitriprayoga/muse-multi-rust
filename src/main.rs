@@ -1042,15 +1042,24 @@ const DETECTION_JS: &str = r##"
     try {
       if (!/(^|\.)muse\.ai$/.test(location.hostname)) { broadcastDone[key] = "skipped"; progress("skipped", "Bukan halaman muse.ai"); return; }
       if (aaIsLogin()) { broadcastDone[key] = "skipped"; progress("skipped", "Belum login"); return; }
-      var ta = document.querySelector('textarea[aria-label="Message"]');
-      if (!ta) {
-        var alt = document.querySelectorAll("textarea");
-        for (var ai = 0; ai < alt.length; ai++) {
-          var al = String(alt[ai].getAttribute("aria-label") || "");
-          if (/message|pesan|chat/i.test(al)) { ta = alt[ai]; break; }
+      // Halaman akun bisa masih memuat saat broadcast dimulai (webview belum
+      // pernah dibuka); tunggu composer muncul sebelum menyerah.
+      var ta = null;
+      var composerEnd = Date.now() + 20000;
+      while (Date.now() < composerEnd) {
+        if (!alive()) return;
+        ta = document.querySelector('textarea[aria-label="Message"]');
+        if (!ta) {
+          var alt = document.querySelectorAll("textarea");
+          for (var ai = 0; ai < alt.length; ai++) {
+            var al = String(alt[ai].getAttribute("aria-label") || "");
+            if (/message|pesan|chat/i.test(al)) { ta = alt[ai]; break; }
+          }
         }
+        if (ta) break;
+        await sleep(500);
       }
-      if (!ta) { broadcastDone[key] = "skipped"; progress("skipped", "Composer tidak ditemukan"); return; }
+      if (!ta) { broadcastDone[key] = "skipped"; progress("skipped", "Composer belum muncul (halaman akun belum siap)"); return; }
       var baseMsg = {}, baseTurns = {};
       var before = document.querySelectorAll('[data-message-item="true"]');
       for (var i = 0; i < before.length; i++) {
@@ -1071,7 +1080,7 @@ const DETECTION_JS: &str = r##"
       catch (e) { ta.dispatchEvent(new Event("input", { bubbles: true })); }
       ta.dispatchEvent(new Event("change", { bubbles: true }));
       var send = null;
-      for (var t = 0; t < 30; t++) {
+      for (var t = 0; t < 100; t++) {
         if (!alive()) return;
         var cands = document.querySelectorAll('button[aria-label="Send"], button[aria-label*="send" i]');
         send = null;
@@ -1088,7 +1097,7 @@ const DETECTION_JS: &str = r##"
       if (typeof aaClick === "function") aaClick(send); else send.click();
       broadcastDone[key] = "sent";
       var userIds = [];
-      var userEnd = Date.now() + 4000;
+      var userEnd = Date.now() + 8000;
       while (Date.now() < userEnd) {
         if (!alive()) return;
         var uels = document.querySelectorAll('[data-message-item="true"][data-message-role="user"]');
@@ -1102,7 +1111,7 @@ const DETECTION_JS: &str = r##"
       }
       if (!alive()) return;
       progress("sent", userIds.length ? "Terkirim" : "Terkirim (ID pesan belum terbaca)");
-      var replyEnd = Date.now() + 90000;
+      var replyEnd = Date.now() + 45000;
       while (Date.now() < replyEnd) {
         if (!alive()) return;
         var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
@@ -1129,7 +1138,7 @@ const DETECTION_JS: &str = r##"
         }
         await sleep(1000);
       }
-      if (alive()) { broadcastDone[key] = "done"; progress("reply_timeout", "Terkirim, balasan belum terdeteksi dalam 90 detik"); }
+      if (alive()) { broadcastDone[key] = "done"; progress("reply_timeout", "Terkirim, balasan belum terdeteksi dalam 45 detik"); }
     } catch (e) {
       broadcastDone[key] = "failed";
       progress("failed", "Error: " + String(e && e.message || e).slice(0, 120));
@@ -2825,6 +2834,45 @@ fn main_bounds(win_w: f64, win_h: f64, sidebar_w: f64) -> Rect {
     }
 }
 
+/// Bounds webview akun saat "dibangunkan" di latar belakang: jauh di luar
+/// jendela, jadi WebView2 menganggap halaman aktif (timer JS berjalan) tanpa
+/// menutupi UI yang sedang dipakai user.
+fn background_bounds() -> Rect {
+    Rect {
+        position: dpi::LogicalPosition::new(-20000.0, 0.0).into(),
+        size: dpi::LogicalSize::new(1024.0, 768.0).into(),
+    }
+}
+
+/// Argumen Chromium untuk tiap webview akun.
+///
+/// WebView2 men-throttle timer halaman yang tidak terlihat (1 detik, lalu 1
+/// menit setelah beberapa saat). Tanpa argumen ini, broadcast dan scrape
+/// Settings menggantung sampai akun dibuka manual. `wry` mengganti seluruh
+/// argumen default saat method ini dipakai, jadi default-nya ikut ditulis.
+#[cfg(any(windows, test))]
+fn account_browser_args(proxy_port: Option<u16>) -> String {
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion");
+    args.push_str(" --disable-background-timer-throttling");
+    args.push_str(" --disable-backgrounding-occluded-windows");
+    args.push_str(" --disable-renderer-backgrounding");
+    if let Some(port) = proxy_port {
+        args.push_str(&format!(" --proxy-server=socks5://127.0.0.1:{port}"));
+    }
+    args
+}
+
+/// Status WhatsApp per akun dari scrape Settings (Messaging channels).
+fn whatsapp_status_label(acc: &Account) -> &'static str {
+    if acc.whatsapp_connected {
+        "WhatsApp Connected"
+    } else if acc.settings_scraped_at > 0 {
+        "WhatsApp belum Connected"
+    } else {
+        "WhatsApp belum dicek"
+    }
+}
+
 /// Lokasi exe hasil rebuild berikutnya yang siap dipasang lewat tombol Update.
 fn staged_update() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -3222,11 +3270,16 @@ impl App {
             );
         let mut builder = WebViewBuilder::new_with_web_context(&mut context);
         #[cfg(windows)]
-        if self.store.proxy_enabled && self.proxy_active {
-            builder = builder.with_additional_browser_args(&format!(
-                "--proxy-server=socks5://127.0.0.1:{}", self.store.proxy_local_port
-            ));
+        {
+            let proxy_port = if self.store.proxy_enabled && self.proxy_active {
+                Some(self.store.proxy_local_port)
+            } else {
+                None
+            };
+            builder = builder.with_additional_browser_args(&account_browser_args(proxy_port));
         }
+        #[cfg(not(windows))]
+        let _ = &mut builder;
         let view = match builder
             .with_url(HOME_URL)
             .with_bounds(main_bounds(w, h, self.sidebar_w()))
@@ -3246,6 +3299,26 @@ impl App {
         self.views.insert(id.to_string(), view);
     }
 
+    /// Akun yang webview-nya sedang dipakai broadcast (harus tetap hidup).
+    fn broadcasting_account(&self) -> Option<String> {
+        self.active_broadcast
+            .as_ref()
+            .and_then(|job| job.current.as_ref().map(|c| c.account_id.clone()))
+    }
+
+    /// Bangunkan webview akun di latar belakang: visible bagi WebView2 tetapi
+    /// di luar layar, supaya timer JS broadcast berjalan tanpa akun dibuka.
+    fn wake_background_view(&mut self, id: &str) {
+        self.ensure_view(id);
+        let active_shown = !self.show_dashboard && self.store.active.as_deref() == Some(id);
+        if !active_shown {
+            if let Some(view) = self.views.get(id) {
+                let _ = view.set_bounds(background_bounds());
+                let _ = view.set_visible(true);
+            }
+        }
+    }
+
     fn show_current(&mut self) {
         if !self.show_dashboard {
             if let Some(active) = self.store.active.clone() {
@@ -3253,13 +3326,21 @@ impl App {
             }
         }
         let (w, h) = logical_size(&self.window);
+        let broadcast_id = self.broadcasting_account();
         for (id, view) in &self.views {
-            let is_visible =
+            let is_active =
                 !self.show_dashboard && Some(id) == self.store.active.as_ref();
-            if is_visible {
+            if is_active {
                 let _ = view.set_bounds(main_bounds(w, h, self.sidebar_w()));
+                let _ = view.set_visible(true);
+            } else if Some(id) == broadcast_id.as_ref() {
+                // Akun yang sedang dikirimi broadcast tetap "terlihat" oleh
+                // WebView2 di luar layar supaya timer JS-nya tidak di-throttle.
+                let _ = view.set_bounds(background_bounds());
+                let _ = view.set_visible(true);
+            } else {
+                let _ = view.set_visible(false);
             }
-            let _ = view.set_visible(is_visible);
         }
         if let Some(dashboard) = &self.dashboard {
             let _ = dashboard.set_bounds(main_bounds(w, h, self.sidebar_w()));
@@ -3540,6 +3621,19 @@ impl App {
             return;
         }
         let count = ids.len();
+        let wa_labels: Vec<(String, String)> = ids
+            .iter()
+            .map(|id| {
+                let label = self
+                    .store
+                    .accounts
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .map(whatsapp_status_label)
+                    .unwrap_or("Akun tidak ditemukan");
+                (id.clone(), label.to_string())
+            })
+            .collect();
         let results = ids
             .iter()
             .map(|id| (id.clone(), "queued".to_string()))
@@ -3553,6 +3647,12 @@ impl App {
             results,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
+        for (id, wa) in wa_labels {
+            self.log_proxy(&format!("[broadcast] {bid} {id}: antre ({wa})"));
+            self.emit_ui_event("broadcast_progress", &serde_json::json!({
+                "broadcastId": bid, "accountId": id, "status": "queued", "detail": wa
+            }));
+        }
         self.broadcast_tick();
     }
 
@@ -3563,6 +3663,7 @@ impl App {
         let detail = msg["detail"].as_str().unwrap_or("").chars().take(160).collect::<String>();
         let now = now_unix();
         let mut forward = false;
+        let mut release_view = false;
         let mut out_status = status.clone();
         let mut label = acc.clone();
         if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
@@ -3576,7 +3677,7 @@ impl App {
                         if let Some(cur) = job.current.as_mut() {
                             if cur.stage != "waiting_reply" {
                                 cur.stage = "waiting_reply".into();
-                                cur.deadline = now + 90;
+                                cur.deadline = now + 45;
                                 forward = true;
                             }
                         }
@@ -3588,12 +3689,14 @@ impl App {
                         job.next_allowed_at = now + 3;
                         out_status = "sent".into();
                         forward = true;
+                        release_view = true;
                     }
                     "skipped" | "failed" => {
                         job.results.insert(acc.clone(), status.clone());
                         job.current = None;
                         job.next_allowed_at = now + 3;
                         forward = true;
+                        release_view = true;
                     }
                     _ => { forward = true; }
                 }
@@ -3606,6 +3709,9 @@ impl App {
             if out_status == "skipped" || out_status == "failed" {
                 self.log_proxy(&format!("[broadcast] {bid} {label}: {out_status} ({detail})"));
             }
+        }
+        if release_view {
+            self.show_current();
         }
     }
 
@@ -3632,6 +3738,7 @@ impl App {
                 "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text
             }));
             self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
+            self.show_current();
         }
     }
 
@@ -3645,6 +3752,7 @@ impl App {
         let mut start: Option<(String, String, String)> = None;
         let mut done_id: Option<String> = None;
         let mut skipped_invalid: Vec<(String, String)> = Vec::new();
+        let mut restore_view = false;
         if let Some(job) = self.active_broadcast.as_mut() {
             if let Some(cur) = job.current.as_ref() {
                 if now > cur.deadline {
@@ -3664,6 +3772,7 @@ impl App {
                     }
                     job.current = None;
                     job.next_allowed_at = now + 3;
+                    restore_view = true;
                 }
             }
             while job.current.is_none() && now >= job.next_allowed_at && !job.queue.is_empty() {
@@ -3672,7 +3781,7 @@ impl App {
                     job.current = Some(BroadcastCurrent {
                         account_id: acc_id.clone(),
                         stage: "starting".into(),
-                        deadline: now + 100,
+                        deadline: now + 60,
                     });
                     start = Some((job.id.clone(), acc_id, job.text.clone()));
                     break;
@@ -3683,6 +3792,7 @@ impl App {
             }
             if job.current.is_none() && job.queue.is_empty() {
                 done_id = Some(job.id.clone());
+                restore_view = true;
             }
         }
         for (bid, acc) in reply_timeouts {
@@ -3703,7 +3813,9 @@ impl App {
             }));
         }
         if let Some((bid, acc, text)) = start {
-            self.ensure_view(&acc);
+            // Jangan fokus ke webview latar belakang (bisa merebut fokus ketik
+            // user); cukup bangunkan di luar layar agar timer JS-nya berjalan.
+            self.wake_background_view(&acc);
             let script = format!(
                 "window.__museBroadcastAccount && window.__museBroadcastAccount({},{},{});",
                 serde_json::to_string(&bid).unwrap_or_else(|_| "\"\"".into()),
@@ -3711,7 +3823,6 @@ impl App {
                 serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into())
             );
             if let Some(view) = self.views.get(&acc) {
-                let _ = view.focus();
                 let _ = view.evaluate_script(&script);
             }
         }
@@ -3733,6 +3844,21 @@ impl App {
                 "failed": failed,
                 "total": total
             }));
+            // Status WhatsApp yang belum diketahui diisi setelah antrean selesai
+            // (scrape Settings menolak berjalan saat broadcast aktif).
+            let unscraped: Vec<String> = self
+                .store
+                .accounts
+                .iter()
+                .filter(|a| a.settings_scraped_at == 0)
+                .map(|a| a.id.clone())
+                .collect();
+            for id in unscraped {
+                self.trigger_settings_scrape(Some(&id), true);
+            }
+        }
+        if restore_view {
+            self.show_current();
         }
     }
 
@@ -5630,6 +5756,87 @@ window.ipc = { postMessage() {} };
         assert_eq!(v["menu"], 0, "{raw}");
         assert_eq!(v["dropdown"], 0, "{raw}");
         assert_eq!(v["share"], 0, "{raw}");
+    }
+
+    #[test]
+    fn account_browser_args_keeps_defaults_and_disables_background_throttling() {
+        let args = account_browser_args(None);
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"), "{args}");
+        assert!(args.contains("CalculateNativeWinOcclusion"), "{args}");
+        assert!(args.contains("--disable-background-timer-throttling"), "{args}");
+        assert!(args.contains("--disable-backgrounding-occluded-windows"), "{args}");
+        assert!(args.contains("--disable-renderer-backgrounding"), "{args}");
+        assert!(!args.contains("--proxy-server"), "{args}");
+        let proxied = account_browser_args(Some(1080));
+        assert!(proxied.contains("--proxy-server=socks5://127.0.0.1:1080"), "{proxied}");
+        assert!(proxied.contains("--disable-background-timer-throttling"), "{proxied}");
+    }
+
+    #[test]
+    fn whatsapp_status_label_reads_settings_detection() {
+        let mut acc = Account::new("a1".into(), "Akun 1".into(), "#4f7cff".into());
+        assert_eq!(whatsapp_status_label(&acc), "WhatsApp belum dicek");
+        acc.settings_scraped_at = 1_700_000_000;
+        assert_eq!(whatsapp_status_label(&acc), "WhatsApp belum Connected");
+        acc.whatsapp_connected = true;
+        assert_eq!(whatsapp_status_label(&acc), "WhatsApp Connected");
+    }
+
+    #[test]
+    fn broadcast_js_waits_for_composer_on_unopened_account() {
+        let broadcast = extract_between(DETECTION_JS, "// __BROADCAST_START__", "// __BROADCAST_END__");
+        let harness = r#"
+const ipc = [];
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+class FakeTA {
+  constructor() { this._v = ''; this.events = []; }
+  focus() {}
+  dispatchEvent(e) { this.events.push(e.type); }
+  getAttribute(k) { return k === 'aria-label' ? 'Message' : null; }
+}
+Object.defineProperty(FakeTA.prototype, 'value', { get() { return this._v; }, set(v) { this._v = v; } });
+global.HTMLTextAreaElement = FakeTA;
+global.InputEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+const ta = new FakeTA();
+let sendClicks = 0;
+let composerReady = false;
+setTimeout(() => { composerReady = true; }, 700);
+const sendBtn = {
+  disabled: false, isConnected: true,
+  getAttribute(k) { return k === 'aria-label' ? 'Send' : null; },
+  getBoundingClientRect() { return { width: 40, height: 30 }; },
+  click() { sendClicks++; setTimeout(() => { msgs.push({ id: 'm-user-1', role: 'user', turn: 't-new' }); }, 20); setTimeout(() => { msgs.push({ id: 'm-assist-1', role: 'assistant', turn: 't-new', text: 'Halo dari Muse' }); }, 200); }
+};
+let msgs = [{ id: 'm-old', role: 'user', turn: 't-old' }];
+const msgEl = (m) => ({ innerText: m.text || '', textContent: m.text || '', getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; } });
+global.document = {
+  querySelector(sel) { if (sel.indexOf('textarea') === 0) return composerReady ? ta : null; return null; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('button') === 0) return [sendBtn];
+    if (sel.indexOf('[data-message-item="true"][data-message-role="user"]') === 0) return msgs.filter(m => m.role === 'user').map(msgEl);
+    if (sel.indexOf('[data-message-item="true"][data-message-role="assistant"]') === 0) return msgs.filter(m => m.role === 'assistant').map(msgEl);
+    if (sel === '[data-message-item="true"]') return msgs.map(msgEl);
+    return [];
+  }
+};
+function aaIsLogin() { return false; }
+function aaClick(el) { el.click(); }
+function settingsSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+"#;
+        let script = format!(
+            "{harness}\n{broadcast}\n(async () => {{\n await window.__museBroadcastAccount('bc1','acc1','Halo Muse');\n await settingsSleep(50);\n console.log(JSON.stringify({{ ta: ta._v, clicks: sendClicks, ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        let ipc = v["ipc"].as_array().unwrap();
+        assert!(ipc.iter().all(|m| m["status"] != "skipped"), "{raw}");
+        assert_eq!(v["clicks"], 1, "{raw}");
+        assert_eq!(v["ta"], "Halo Muse", "{raw}");
+        let replies: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_reply").collect();
+        assert_eq!(replies.len(), 1, "{raw}");
+        assert_eq!(replies[0]["text"], "Halo dari Muse", "{raw}");
     }
 
 }
