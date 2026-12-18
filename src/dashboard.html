@@ -174,6 +174,18 @@
   .chat-accounts .empty-state{width:100%}
   .chat-select-all{padding:2px 0}
   .chat-target-note{font-size:10.5px;color:var(--muted);line-height:1.55;padding-top:10px;border-top:1px solid var(--border-soft)}
+  .relay-box{border:1px solid var(--border-separator);background:var(--panel);border-radius:12px;padding:10px 11px;display:flex;flex-direction:column;gap:8px}
+  .relay-toggle{display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:11.5px;line-height:1.45;user-select:none}
+  .relay-toggle input{accent-color:#1D4ED8;width:14px;height:14px;margin-top:2px;flex:none;cursor:pointer}
+  .relay-toggle b{display:block;font-weight:800;color:var(--text)}
+  .relay-toggle small{display:block;color:var(--muted);font-size:10.5px;line-height:1.5}
+  .relay-hops{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:700;color:var(--muted)}
+  .relay-hops select{width:auto;min-width:112px;padding:5px 8px;font-size:11px;border-radius:9px}
+  .relay-hint{font-size:10.5px;color:var(--muted);line-height:1.5}
+  .relay-hint.is-warn{color:#B45309;font-weight:700}
+  .chat-conv-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .chat-bubble .chat-relay-tag{font-size:10px;font-weight:700;color:var(--blue-ink);background:#EBF3FF;border-radius:999px;padding:1px 7px;white-space:nowrap}
+  .chat-bubble.chat-relay{border-style:dashed}
   .chat-conversation{display:flex;flex-direction:column;min-width:0;padding:18px}
   .chat-conv-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
   .chat-messages{flex:1;display:flex;flex-direction:column;gap:9px;overflow-y:auto;min-height:260px;max-height:calc(100vh - 405px);padding-right:4px}
@@ -613,6 +625,20 @@
         </div>
         <div class="chat-accounts" id="broadcastAccounts"></div>
         <label class="chk-all chat-select-all"><input type="checkbox" id="broadcastSelectAll" checked> <span>Pilih semua akun</span></label>
+        <div class="relay-box" id="relayBox">
+          <label class="relay-toggle" for="relayToggle">
+            <input type="checkbox" id="relayToggle">
+            <span><b>Saling balas antar akun</b><small>Balasan tiap akun diteruskan ke akun lain di grup ini, bolak-balik sampai batas putaran.</small></span>
+          </label>
+          <label class="relay-hops" for="relayMaxHops">Batas putaran
+            <select id="relayMaxHops">
+              <option value="1">1 putaran</option>
+              <option value="2" selected>2 putaran</option>
+              <option value="3">3 putaran</option>
+            </select>
+          </label>
+          <div class="relay-hint" id="relayHint" role="status" aria-live="polite"></div>
+        </div>
         <div class="chat-target-note">Pesan masuk antrean dan dikirim satu per satu ke tiap akun, bukan serentak. Balasan muncul di percakapan.</div>
       </aside>
       <section class="chat-conversation" aria-label="Percakapan grup">
@@ -621,7 +647,10 @@
             <div class="eyebrow-sm">Percakapan</div>
             <h3>Pesan user &amp; balasan akun</h3>
           </div>
-          <span class="tag-muted" id="groupChatStatus">Siap</span>
+          <div class="chat-conv-actions">
+            <button type="button" class="btn-ghost-danger" id="relayStopBtn" hidden>&#9632; Stop balas-balasan</button>
+            <span class="tag-muted" id="groupChatStatus">Siap</span>
+          </div>
         </div>
         <div class="chat-messages" id="groupChatMessages">
           <div class="chat-section-label">Pesan terkirim &amp; status</div>
@@ -950,6 +979,41 @@
     window.__bcast = { activeId: null, lastDoneId: null, targetIds: [], progress: {}, replies: [], sending: false, sel: {}, timer: null };
   }
   function getBcast() { return window.__bcast; }
+  function getRelay() {
+    if (!window.__relay) window.__relay = { active: false, broadcastId: null, turn: 0, maxHops: 2, stopped: false, detail: '' };
+    return window.__relay;
+  }
+  function relayMaxHops() {
+    var sel = document.getElementById('relayMaxHops');
+    var n = sel ? parseInt(sel.value, 10) : 2;
+    return (n >= 1 && n <= 3) ? n : 2;
+  }
+  function relayIsOn() {
+    var t = document.getElementById('relayToggle');
+    return !!(t && t.checked);
+  }
+  function renderRelayHint() {
+    var hint = document.getElementById('relayHint');
+    var box = document.getElementById('relayBox');
+    if (!hint) return;
+    var on = relayIsOn();
+    if (box) box.classList.toggle('is-on', on);
+    if (!on) {
+      hint.className = 'relay-hint';
+      hint.textContent = 'Mati: balasan hanya ditampilkan, tidak diteruskan ke akun lain.';
+      return;
+    }
+    var n = selIds().length;
+    var hops = relayMaxHops();
+    if (n < 2) {
+      hint.className = 'relay-hint is-warn';
+      hint.textContent = 'Pilih minimal 2 akun supaya bisa saling balas.';
+      return;
+    }
+    hint.className = 'relay-hint';
+    hint.textContent = n + ' akun \u00d7 ' + hops + ' putaran = sekitar ' + (n * hops) +
+      ' giliran Muse tambahan per pesan. Balasan antar akun ditandai arah pengirimnya.';
+  }
   var BCAST_IDLE_TIMEOUT_MS = 120000;
   function bcastSetMsg(text, kind) {
     var msgEl = document.getElementById('broadcastMsg');
@@ -970,6 +1034,7 @@
       if (cur.activeId !== bid || !cur.sending) return;
       cur.sending = false;
       cur.activeId = null;
+      var rr = getRelay(); rr.active = false; rr.stopped = true;
       bcastSetMsg('Gagal: proses broadcast tidak mengirim kabar selama 2 menit. Tombol diaktifkan lagi; progres yang sudah ada dipertahankan.', 'error');
       renderBroadcastResults();
     }, BCAST_IDLE_TIMEOUT_MS);
@@ -1025,6 +1090,7 @@
       all.checked = list.length > 0 && ids.length === list.length;
       all.indeterminate = ids.length > 0 && ids.length < list.length;
     }
+    renderRelayHint();
   }
   function broadcastReplyText(r) {
     if (!r) return '';
@@ -1088,27 +1154,48 @@
           var initial = (nm || '?').trim().charAt(0).toUpperCase() || '?';
           var n = (r.messageIds && r.messageIds.length) || 0;
           var txt = broadcastReplyText(r);
-          return '<div class="chat-bubble chat-in" data-reply-account="' + esc(aid) + '">' +
-            '<div class="chat-meta"><span class="chat-avatar" style="background:' + esc(accountColor(aid)) + '">' + esc(initial) + '</span>' + esc(nm) + '</div>' +
+          var fromId = r.fromAccountId || aid;
+          var toId = r.toAccountId || '';
+          var relayTag = '';
+          if (r.relayed && toId) {
+            relayTag = '<span class="chat-relay-tag">' + esc(accountName(fromId)) + ' \u2192 ' + esc(accountName(toId)) + '</span>';
+          } else if (r.relayed) {
+            relayTag = '<span class="chat-relay-tag">balasan otomatis</span>';
+          }
+          var turnLine = (r.relayed && r.turn)
+            ? '<div class="chat-sub">Putaran ' + esc(r.turn) + (r.maxHops ? '/' + esc(r.maxHops) : '') + ' \u00b7 diteruskan otomatis</div>'
+            : '';
+          return '<div class="chat-bubble chat-in' + (r.relayed ? ' chat-relay' : '') + '" data-reply-account="' + esc(aid) + '">' +
+            '<div class="chat-meta"><span class="chat-avatar" style="background:' + esc(accountColor(aid)) + '">' + esc(initial) + '</span>' + esc(nm) + relayTag + '</div>' +
             (txt
               ? '<div class="chat-text">' + esc(txt) + '</div>'
               : '<div class="chat-text chat-fallback">Balasan terdeteksi (' + n + ' pesan). Buka akun untuk membaca isi balasan.</div>') +
+            turnLine +
             '</div>';
         }).join('');
       }
     }
+    var r = getRelay();
     var btn = document.getElementById('broadcastSendBtn');
     if (btn) {
-      btn.disabled = !!b.sending;
-      btn.classList.toggle('is-busy', !!b.sending);
+      var busy = !!(b.sending || r.active);
+      btn.disabled = busy;
+      btn.classList.toggle('is-busy', busy);
       var chosen = selIds().length;
-      btn.textContent = b.sending ? 'Mengirim\u2026' : (chosen ? 'Kirim ke ' + chosen + ' akun' : 'Kirim ke semua akun');
-      btn.setAttribute('aria-busy', b.sending ? 'true' : 'false');
+      btn.textContent = r.active ? 'Balas-balasan\u2026' : (b.sending ? 'Mengirim\u2026' : (chosen ? 'Kirim ke ' + chosen + ' akun' : 'Kirim ke semua akun'));
+      btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+    var stopBtn = document.getElementById('relayStopBtn');
+    if (stopBtn) {
+      stopBtn.hidden = !r.active;
+      stopBtn.disabled = !r.active || !!r.stopped;
+      if (!r.stopped) stopBtn.textContent = '\u25a0 Stop balas-balasan';
     }
     var gcStatus = document.getElementById('groupChatStatus');
     if (gcStatus) {
-      gcStatus.textContent = b.sending ? 'Mengirim\u2026'
-        : (b.activeId ? 'Selesai' : (b.replies.length ? b.replies.length + ' balasan' : 'Siap'));
+      gcStatus.textContent = r.active ? 'Balas-balasan\u2026 putaran ' + r.turn + '/' + r.maxHops
+        : (b.sending ? 'Mengirim\u2026'
+          : (b.activeId ? 'Selesai' : (b.replies.length ? b.replies.length + ' balasan' : 'Siap')));
     }
   }
   function renderBroadcast() {
@@ -1132,11 +1219,20 @@
   window.onBroadcastReply = function (r) {
     if (!r || !bcastAccepts(r)) return;
     var b = getBcast();
+    var fromId = r.fromAccountId || r.from_account_id || '';
+    var toId = r.toAccountId || r.to_account_id || '';
+    var hopsVal = (r.maxHops != null) ? r.maxHops : r.max_hops;
+    var turnVal = (r.turn != null) ? r.turn : r.hop;
     b.replies.push({
       accountId: r.accountId,
       messageIds: r.messageIds || [],
       text: broadcastReplyText(r),
-      broadcastId: r.broadcastId || b.activeId || ''
+      broadcastId: r.broadcastId || b.activeId || '',
+      fromAccountId: fromId,
+      toAccountId: toId,
+      turn: numOrNull(turnVal),
+      maxHops: numOrNull(hopsVal),
+      relayed: !!(r.relayed || r.relay || fromId || toId)
     });
     renderBroadcastResults();
   };
@@ -1154,16 +1250,86 @@
     b.sending = false;
     b.lastDoneId = p.broadcastId || b.activeId || b.lastDoneId;
     if (!p.broadcastId || b.activeId === p.broadcastId) b.activeId = null;
+    var r = getRelay();
+    if (r.active && r.broadcastId === (p.broadcastId || b.lastDoneId) && !r.timer) {
+      if (r.startTimer) clearTimeout(r.startTimer);
+      r.startTimer = setTimeout(function () {
+        var rr = getRelay();
+        rr.startTimer = null;
+        if (!rr.active || rr.seen) return;
+        rr.active = false;
+        bcastSetMsg('Broadcast selesai, tetapi balas-balasan tidak dimulai (backend relay belum merespons).', 'error');
+        renderBroadcastResults();
+      }, 12000);
+    }
+    b.sending = false;
     var c = bcastCounts(b);
     if (typeof p.sent === 'number' && typeof p.skipped === 'number' && typeof p.failed === 'number') {
       c = { sent: p.sent, skipped: p.skipped, failed: p.failed, pending: 0,
             total: (typeof p.total === 'number') ? p.total : (p.sent + p.skipped + p.failed) };
     }
     bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.' +
+      (b.relayNote ? ' ' + b.relayNote : '') +
       (p.detail ? ' ' + p.detail : ''),
       c.failed > 0 ? 'error' : 'ok');
+    b.relayNote = '';
     renderBroadcastResults();
   };
+  function relayNormalize(p) {
+    if (!p) p = {};
+    var bid = p.broadcastId || p.broadcast_id || '';
+    var turn = (p.turn != null) ? p.turn : ((p.turns != null) ? p.turns : p.hop);
+    var hops = (p.maxHops != null) ? p.maxHops : p.max_hops;
+    var stopped = !!(p.stopped || p.status === 'stopped' || p.cancelled);
+    var detail = p.detail || p.message || '';
+    return { bid: bid, turn: numOrNull(turn), hops: numOrNull(hops), stopped: stopped, detail: detail };
+  }
+  window.onRelayProgress = function (p) {
+    var q = relayNormalize(p);
+    var b = getBcast(), r = getRelay();
+    if (r.broadcastId && q.bid && q.bid !== r.broadcastId) return;
+    if (q.turn != null) r.turn = q.turn;
+    if (q.hops != null) r.maxHops = q.hops;
+    if (q.detail) r.detail = q.detail;
+    r.seen = true;
+    if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = setTimeout(function () {
+      var rr = getRelay();
+      rr.timer = null;
+      if (!rr.active) return;
+      rr.active = false;
+      bcastSetMsg('Balas-balasan berhenti: tidak ada kabar dari proses latar selama 2 menit.', 'error');
+      renderBroadcastResults();
+    }, BCAST_IDLE_TIMEOUT_MS);
+    if (!r.stopped) r.active = true;
+    bcastSetMsg('Balas-balasan berjalan\u2026 putaran ' + r.turn + '/' + r.maxHops +
+      ' (balasan akun diteruskan otomatis ke akun lain).', '');
+    renderBroadcastResults();
+  };
+  window.onRelayDone = function (p) {
+    var q = relayNormalize(p);
+    var b = getBcast(), r = getRelay();
+    if (r.broadcastId && q.bid && q.bid !== r.broadcastId) return;
+    if (q.turn != null) r.turn = q.turn;
+    if (q.hops != null) r.maxHops = q.hops;
+    if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
+    if (r.timer) { clearTimeout(r.timer); r.timer = null; }
+    r.active = false;
+    var wasStopped = q.stopped || r.stopped;
+    b.relayNote = 'Balas-balasan ' + (wasStopped ? 'dihentikan' : 'selesai') + ': ' + r.turn + '/' + r.maxHops + ' putaran.' +
+      (q.detail ? ' ' + q.detail : '');
+    if (!b.sending) bcastSetMsg(b.relayNote, wasStopped ? '' : 'ok');
+    renderBroadcastResults();
+  };
+  window.onRelayStopped = window.onRelayDone;
+  window.onRelayStop = window.onRelayDone;
+  ['relay_progress', 'relay_turn'].forEach(function (nm) {
+    window.addEventListener(nm, function (ev) { if (ev && ev.detail) window.onRelayProgress(ev.detail); });
+  });
+  ['relay_done', 'relay_stop'].forEach(function (nm) {
+    window.addEventListener(nm, function (ev) { if (ev && ev.detail) window.onRelayDone(ev.detail); });
+  });
 
   function proxyAccountStatus(a, proxyActive) {
     if (a.proxy_checking) return { cls: 'busy', label: 'Mengecek proxy…', detail: 'Sedang cek IP keluar' };
@@ -1373,7 +1539,7 @@
     if (openedGroupChat) send({ type: 'get_global_log' });
     var gcSub = document.getElementById('groupChatSub');
     if (gcSub) gcSub.textContent = accounts.length + ' akun terdaftar \u2022 ' + loggedIn +
-      ' sudah login. Pesan dikirim satu per satu ke chat tiap akun, balasannya tampil di percakapan.';
+      ' sudah login. Pesan dikirim satu per satu ke chat tiap akun; nyalakan "Saling balas antar akun" bila balasan mereka ingin diteruskan ke akun lain.';
     if (Object.prototype.hasOwnProperty.call(s, 'pending_approvals')) {
       window.__pendingApprovals = Array.isArray(s.pending_approvals) ? s.pending_approvals : [];
     }
@@ -1744,18 +1910,32 @@
     var text = ta ? ta.value.trim() : '';
     var ids = selIds();
     var b = getBcast();
-    if (b.sending) return;
+    var r = getRelay();
+    if (b.sending || r.active) return;
     if (!text) { bcastSetMsg('Tulis pesan dulu sebelum mengirim.', 'error'); return; }
     if (!ids.length) { bcastSetMsg('Pilih minimal satu akun tujuan.', 'error'); return; }
+    var relayOn = relayIsOn();
+    var hops = relayMaxHops();
+    if (relayOn && ids.length < 2) {
+      bcastSetMsg('Saling balas butuh minimal 2 akun terpilih. Pilih akun lain atau matikan "Saling balas antar akun".', 'error');
+      return;
+    }
     bcastClearWatchdog();
+    if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
+    if (r.timer) { clearTimeout(r.timer); r.timer = null; }
     var bid = 'b' + Date.now();
     b.activeId = bid; b.lastDoneId = null; b.targetIds = ids.slice(); b.progress = {}; b.replies = [];
     b.text = text;
     b.sending = true;
-    bcastSetMsg('Mengirim ke ' + ids.length + ' akun… 0/' + ids.length + ' akun selesai', '');
+    b.relayNote = '';
+    r.active = relayOn; r.broadcastId = bid; r.turn = 0; r.maxHops = hops;
+    r.stopped = false; r.seen = false; r.detail = ''; r.startTimer = null; r.timer = null;
+    bcastSetMsg('Mengirim ke ' + ids.length + ' akun\u2026 0/' + ids.length + ' akun selesai' +
+      (relayOn ? ' \u00b7 saling balas aktif (maks ' + hops + ' putaran)' : ''), '');
     renderBroadcastResults();
     bcastArmWatchdog(bid);
-    send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids });
+    send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids,
+           relayEnabled: relayOn, maxHops: hops });
   }
   var bcSend = document.getElementById('broadcastSendBtn');
   if (bcSend) bcSend.onclick = function (ev) {
@@ -1769,6 +1949,20 @@
   };
   var gcBack = document.getElementById('groupChatBackBtn');
   if (gcBack) gcBack.onclick = function () { send({ type: 'dashboard' }); };
+  var relayToggleEl = document.getElementById('relayToggle');
+  if (relayToggleEl) relayToggleEl.onchange = function () { renderRelayHint(); };
+  var relayHopsEl = document.getElementById('relayMaxHops');
+  if (relayHopsEl) relayHopsEl.onchange = function () { renderRelayHint(); };
+  var relayStopEl = document.getElementById('relayStopBtn');
+  if (relayStopEl) relayStopEl.onclick = function () {
+    var b = getBcast(), r = getRelay();
+    if (!r.active || r.stopped) return;
+    r.stopped = true;
+    relayStopEl.disabled = true;
+    relayStopEl.textContent = 'Menghentikan\u2026';
+    send({ type: 'relay_stop', broadcastId: r.broadcastId || b.activeId || '' });
+    bcastSetMsg('Menghentikan balas-balasan\u2026 menunggu konfirmasi proses latar.', '');
+  };
 
   function globalLogSetMsg(text, kind) {
     var m = document.getElementById('globalLogMsg');
