@@ -1091,6 +1091,37 @@ const DETECTION_JS: &str = r##"
         if (bmid) baseMsg[bmid] = true;
         if (btid) baseTurns[btid] = true;
       }
+      // Muse menulis status di bawah bubble user (mis. "Delivery not
+      // confirmed"). Jangan pernah melaporkan sukses sebelum status ini dicek.
+      var deliveryFailRe = /(delivery\s+not\s+confirmed|delivery\s+failed|not\s+delivered|failed\s+to\s+send|pesan\s+tidak\s+terkirim|tidak\s+terkirim|belum\s+terkirim|pengiriman\s+belum\s+dikonfirmasi)/i;
+      var deliveryText = function (el) {
+        var parts = [];
+        try {
+          if (!el) return "";
+          parts.push(String(el.innerText || el.textContent || ""));
+          var sib = el.nextElementSibling;
+          if (sib) parts.push(String(sib.innerText || sib.textContent || ""));
+          var p = el.parentElement;
+          for (var i = 0; p && i < 2; i++) {
+            var count = p.querySelectorAll ? p.querySelectorAll('[data-message-item="true"]').length : 0;
+            if (count > 1) break;
+            parts.push(String(p.innerText || p.textContent || ""));
+            p = p.parentElement;
+          }
+        } catch (e) {}
+        return parts.join(" ");
+      };
+      var deliveryNotConfirmed = function () {
+        try {
+          var uels = document.querySelectorAll('[data-message-item="true"][data-message-role="user"]');
+          for (var u = 0; u < uels.length; u++) {
+            var umid = uels[u].getAttribute("data-message-id") || "";
+            if (!umid || baseMsg[umid]) continue;
+            if (deliveryFailRe.test(deliveryText(uels[u]))) return true;
+          }
+        } catch (e) {}
+        return false;
+      };
       ta.focus();
       blog("info", "typing", "mengetik pesan (" + String(text || "").length + " karakter)");
       var setter = null;
@@ -1121,7 +1152,6 @@ const DETECTION_JS: &str = r##"
       if (!send) { blog("warn", "send_inactive", "tombol Send tidak aktif setelah 10 dtk"); broadcastDone[key] = "failed"; progress("failed", "Tombol Send tidak aktif"); return; }
       if (typeof aaClick === "function") aaClick(send); else send.click();
       blog("ok", "send_clicked", "tombol Send diklik");
-      broadcastDone[key] = "sent";
       var userIds = [];
       var userEnd = Date.now() + 8000;
       while (Date.now() < userEnd) {
@@ -1136,6 +1166,21 @@ const DETECTION_JS: &str = r##"
         await sleep(150);
       }
       if (!alive()) return;
+      // Beri Muse waktu menulis status pengiriman di bawah bubble. Kalau
+      // statusnya gagal, laporkan failed, bukan sukses palsu.
+      var deliveryEnd = Date.now() + 3000;
+      while (Date.now() < deliveryEnd) {
+        if (!alive()) return;
+        if (deliveryNotConfirmed()) {
+          broadcastDone[key] = "failed";
+          blog("warn", "delivery_not_confirmed", "Muse menampilkan Delivery not confirmed");
+          progress("failed", "Delivery not confirmed (pesan tidak terkirim)");
+          return;
+        }
+        await sleep(250);
+      }
+      if (!alive()) return;
+      broadcastDone[key] = "sent";
       blog("ok", "sent", userIds.length ? "terkirim dengan ID pesan" : "terkirim tanpa ID pesan");
       progress("sent", userIds.length ? "Terkirim" : "Terkirim (ID pesan belum terbaca)");
       var replyStart = Date.now();
@@ -1144,6 +1189,13 @@ const DETECTION_JS: &str = r##"
       blog("info", "waiting_reply", "mulai menunggu balasan (maks 45 dtk)");
       while (Date.now() < replyEnd) {
         if (!alive()) return;
+        // Status bisa muncul terlambat; koreksi sukses awal menjadi gagal.
+        if (deliveryNotConfirmed()) {
+          broadcastDone[key] = "failed";
+          blog("warn", "delivery_not_confirmed", "Muse menampilkan Delivery not confirmed");
+          progress("failed", "Delivery not confirmed (pesan tidak terkirim)");
+          return;
+        }
         var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
         var replyIds = [];
         var replyTexts = [];
@@ -6072,6 +6124,81 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         assert_eq!(
             parse_broadcast_reply_text(&serde_json::json!({"text": "x".repeat(5000)})).chars().count(),
             4000
+        );
+    }
+
+    #[test]
+    fn broadcast_js_reports_failed_when_muse_says_delivery_not_confirmed() {
+        let broadcast = extract_between(DETECTION_JS, "// __BROADCAST_START__", "// __BROADCAST_END__");
+        let harness = r#"
+const ipc = [];
+global.window = global;
+global.location = { hostname: 'muse.ai', pathname: '/' };
+class FakeTA {
+  constructor() { this._v = ''; }
+  focus() {}
+  dispatchEvent() {}
+  getAttribute(k) { return k === 'aria-label' ? 'Message' : null; }
+}
+Object.defineProperty(FakeTA.prototype, 'value', { get() { return this._v; }, set(v) { this._v = v; } });
+global.HTMLTextAreaElement = FakeTA;
+global.InputEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+const ta = new FakeTA();
+let sendClicks = 0;
+const sendBtn = {
+  disabled: false, isConnected: true,
+  getAttribute(k) { return k === 'aria-label' ? 'Send' : null; },
+  getBoundingClientRect() { return { width: 40, height: 30 }; },
+  click() {
+    sendClicks++;
+    setTimeout(() => { msgs.push({ id: 'm-user-9', role: 'user', turn: 't-new', text: 'Halo Muse', status: 'Delivery not confirmed' }); }, 20);
+  }
+};
+let msgs = [{ id: 'm-old', role: 'user', turn: 't-old', text: 'lama' }];
+const msgEl = (m) => ({
+  innerText: m.text || '', textContent: m.text || '',
+  nextElementSibling: m.status ? { innerText: m.status, textContent: m.status } : null,
+  getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; }
+});
+global.document = {
+  querySelector(sel) { return sel.indexOf('textarea') === 0 ? ta : null; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('button') === 0) return [sendBtn];
+    if (sel.indexOf('[data-message-item="true"][data-message-role="user"]') === 0) return msgs.filter(m => m.role === 'user').map(msgEl);
+    if (sel.indexOf('[data-message-item="true"][data-message-role="assistant"]') === 0) return [];
+    if (sel === '[data-message-item="true"]') return msgs.map(msgEl);
+    return [];
+  }
+};
+function aaIsLogin() { return false; }
+function aaClick(el) { el.click(); }
+function settingsSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+"#;
+        let script = format!(
+            "{harness}\n{broadcast}\n(async () => {{\n await window.__museBroadcastAccount('bc9','acc1','Halo Muse');\n await settingsSleep(50);\n console.log(JSON.stringify({{ clicks: sendClicks, ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        assert_eq!(v["clicks"], 1, "{raw}");
+        let ipc = v["ipc"].as_array().unwrap();
+        assert!(
+            ipc.iter().all(|m| m["status"] != "sent"),
+            "status sent tidak boleh dikirim saat Delivery not confirmed: {raw}"
+        );
+        let failed: Vec<_> = ipc
+            .iter()
+            .filter(|m| m["type"] == "broadcast_progress" && m["status"] == "failed")
+            .collect();
+        assert_eq!(failed.len(), 1, "{raw}");
+        assert!(
+            failed[0]["detail"].as_str().unwrap().contains("Delivery not confirmed"),
+            "{raw}"
+        );
+        assert_eq!(
+            ipc.iter().filter(|m| m["type"] == "broadcast_reply").count(),
+            0,
+            "{raw}"
         );
     }
 
