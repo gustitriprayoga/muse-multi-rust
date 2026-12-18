@@ -50,14 +50,15 @@
   #proxyIndicator.off .pdot{background:#EF4444}
   @keyframes pulse{70%{box-shadow:0 0 0 7px rgba(16,185,129,0)}100%{box-shadow:0 0 0 0 rgba(16,185,129,0)}}
 
-  #dashBtn{
+  #dashBtn,#groupChatBtn{
     margin:2px 12px 6px;padding:11px 12px;border:1px solid var(--border);border-radius:var(--radius);
     background:var(--panel);color:var(--text);font-size:12px;font-weight:800;cursor:pointer;text-align:left;width:calc(100% - 24px);
     box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .15s ease,background .15s ease,transform .12s ease;
   }
-  #dashBtn:hover{border-color:#A9C8F8;background:#F7FAFF;transform:translateY(-1px)}
-  #dashBtn.active{border-color:#93C5FD;background:#EFF6FF;box-shadow:0 6px 16px rgba(47,128,247,.12)}
-  #dashBtn small{display:block;font-size:9.5px;font-weight:400;color:var(--muted);margin-top:3px;line-height:1.45}
+  #dashBtn:hover,#groupChatBtn:hover{border-color:#A9C8F8;background:#F7FAFF;transform:translateY(-1px)}
+  #dashBtn.active,#groupChatBtn.active{border-color:#93C5FD;background:#EFF6FF;box-shadow:0 6px 16px rgba(47,128,247,.12)}
+  #dashBtn small,#groupChatBtn small{display:block;font-size:9.5px;font-weight:400;color:var(--muted);margin-top:3px;line-height:1.45}
+  #dashBtn:focus-visible,#groupChatBtn:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 
   #list{flex:1;overflow-y:auto;padding:6px 12px 10px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:#C9D1DE transparent}
   .acc{
@@ -146,14 +147,14 @@
   .toggle input:checked ~ .toggle-label b{background:#D1FAE5;color:#047857}
 
   /* collapsed */
-  body.collapsed header h1,body.collapsed header p,body.collapsed .brand-text,body.collapsed #dashBtn small,body.collapsed .meta,body.collapsed .badge,body.collapsed .icon,body.collapsed #proxyBox,body.collapsed #proxyMsg,body.collapsed #updateMsg,body.collapsed #hint,body.collapsed #editor{display:none!important}
+  body.collapsed header h1,body.collapsed header p,body.collapsed .brand-text,body.collapsed #dashBtn small,body.collapsed #groupChatBtn small,body.collapsed .meta,body.collapsed .badge,body.collapsed .icon,body.collapsed #proxyBox,body.collapsed #proxyMsg,body.collapsed #updateMsg,body.collapsed #hint,body.collapsed #editor{display:none!important}
   body.collapsed header{padding:12px 8px 8px}
   body.collapsed .brand{flex-direction:column;gap:8px;align-items:center}
   body.collapsed .brand-mark{width:36px;height:36px;border-radius:10px}
   body.collapsed #collapseBtn{width:100%;height:28px}
-  body.collapsed #dashBtn,body.collapsed #addBtn,body.collapsed #proxyBtn,body.collapsed #updateBtn,body.collapsed .row button{font-size:0;padding:10px 0;text-align:center}
-  body.collapsed #dashBtn{margin:4px 10px 6px;width:calc(100% - 20px)}
-  body.collapsed #dashBtn::first-letter,body.collapsed #addBtn::first-letter,body.collapsed #updateBtn::first-letter,body.collapsed .row button::first-letter{font-size:16px}
+  body.collapsed #dashBtn,body.collapsed #groupChatBtn,body.collapsed #addBtn,body.collapsed #proxyBtn,body.collapsed #updateBtn,body.collapsed .row button{font-size:0;padding:10px 0;text-align:center}
+  body.collapsed #dashBtn,body.collapsed #groupChatBtn{margin:4px 10px 6px;width:calc(100% - 20px)}
+  body.collapsed #dashBtn::first-letter,body.collapsed #groupChatBtn::first-letter,body.collapsed #addBtn::first-letter,body.collapsed #updateBtn::first-letter,body.collapsed .row button::first-letter{font-size:16px}
   body.collapsed .acc{justify-content:center;padding:7px 0}
   body.collapsed .acc::before{display:none}
   body.collapsed #list{padding:8px 9px;gap:7px}
@@ -177,7 +178,8 @@
   </div>
 </header>
 <div id="proxyIndicator" class="off"><i class="pdot"></i><span id="proxyIndicatorText">Proxy: memeriksa…</span></div>
-<button id="dashBtn">&#128202; Dashboard Statistik<small id="dashSub">Ringkasan semua akun</small></button>
+<button id="dashBtn" type="button">&#128202; Dashboard Statistik<small id="dashSub">Ringkasan semua akun</small></button>
+<button id="groupChatBtn" type="button">&#128172; Grup Chat<small id="groupChatSub">Kirim pesan ke semua akun</small></button>
 <div id="list"></div>
 <footer>
   <div id="editor">
@@ -261,6 +263,10 @@
       (state.launch_count || 0) + ' kali';
     document.getElementById('dashBtn').className =
       state.mode === 'dashboard' ? 'active' : '';
+    var gcBtn = document.getElementById('groupChatBtn');
+    if (gcBtn) gcBtn.className = state.mode === 'group_chat' ? 'active' : '';
+    var gcSub = document.getElementById('groupChatSub');
+    if (gcSub) gcSub.textContent = state.accounts.length + ' akun tujuan \u2022 kirim satu per satu';
     document.body.className = state.sidebar_collapsed ? 'collapsed' : '';
     var pi = document.getElementById('proxyIndicator');
     pi.className = state.proxy_active ? 'on' : 'off';
@@ -343,6 +349,10 @@
   document.getElementById('collapseBtn').onclick = function () { send({ type: 'sidebar_toggle' }); };
   document.getElementById('dashBtn').onclick = function () {
     send({ type: 'dashboard' });
+  };
+  var groupChatBtn = document.getElementById('groupChatBtn');
+  if (groupChatBtn) groupChatBtn.onclick = function () {
+    send({ type: 'group_chat' });
   };
   // Tambah akun langsung membuka halaman login; nama terbaca otomatis.
   document.getElementById('addBtn').onclick = function () {
