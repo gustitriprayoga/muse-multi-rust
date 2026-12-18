@@ -33,16 +33,27 @@ const DETECTION_JS: &str = r##"
   if (window.__museMultiInstalled) return;
   window.__museMultiInstalled = true;
   var ACCOUNT_ID = "__ACCOUNT_ID__";
+  var proxyCheckBusy = false;
   window.__checkProxy = function () {
+    if (proxyCheckBusy) return;
+    proxyCheckBusy = true;
+    var finished = false;
+    var timer = null;
     var done = function (ip, ok) {
+      if (finished) return;
+      finished = true;
+      proxyCheckBusy = false;
+      if (timer) clearTimeout(timer);
       try { window.ipc.postMessage(JSON.stringify({ type: "proxy_result", id: ACCOUNT_ID, ip: ip || "", ok: !!ok })); } catch (e) {}
     };
-    fetch("https://api.ipify.org?format=json", { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+    timer = setTimeout(function () { done("", false); }, 8000);
+    var getIp = function (url) {
+      return fetch(url, { cache: "no-store" }).then(function (r) { return r.json(); });
+    };
+    getIp("https://api.ipify.org?format=json")
       .then(function (j) { done(j && j.ip, !!(j && j.ip)); })
       .catch(function () {
-        fetch("https://api64.ipify.org?format=json", { cache: "no-store" })
-          .then(function (r) { return r.json(); })
+        getIp("https://api64.ipify.org?format=json")
           .then(function (j) { done(j && j.ip, !!(j && j.ip)); })
           .catch(function () { done("", false); });
       });
@@ -1096,17 +1107,23 @@ const DETECTION_JS: &str = r##"
         if (!alive()) return;
         var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
         var replyIds = [];
+        var replyTexts = [];
         for (var a = 0; a < aels.length; a++) {
           var amid = aels[a].getAttribute("data-message-id") || "";
           var atid = aels[a].getAttribute("data-message-turn-id") || "";
           if (!amid || baseMsg[amid]) continue;
-          if (!atid || !baseTurns[atid]) replyIds.push(amid);
+          if (!atid || !baseTurns[atid]) {
+            replyIds.push(amid);
+            var rtxt = String(aels[a].innerText || aels[a].textContent || "").trim();
+            if (rtxt) replyTexts.push(rtxt.slice(0, 2000));
+          }
         }
         if (replyIds.length) {
           broadcastDone[key] = "done";
           try {
             window.ipc.postMessage(JSON.stringify({ type: "broadcast_reply",
-              broadcastId: String(bid), accountId: String(accountId), messageIds: replyIds.slice(0, 10) }));
+              broadcastId: String(bid), accountId: String(accountId), messageIds: replyIds.slice(0, 10),
+              text: replyTexts.join("\n\n").slice(0, 4000) }));
           } catch (e) {}
           return;
         }
@@ -1627,6 +1644,7 @@ const DETECTION_JS: &str = r##"
   window.__museMultiScan = function () { lastSent = ""; scan(true); };
   setTimeout(function () { scan(true); }, 1500);
   setInterval(function () { scan(false); }, 4000);
+  if (__PROXY_ACTIVE__) setTimeout(function () { if (window.__checkProxy) window.__checkProxy(); }, 1500);
 })();
 "##;
 
@@ -1797,6 +1815,43 @@ fn apply_approval_action_result(
         acc.approval_status = "blocked".into();
     }
     true
+}
+
+/// Teks balasan broadcast dari halaman akun (maks 4000 karakter).
+fn parse_broadcast_reply_text(msg: &serde_json::Value) -> String {
+    msg["text"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(4000)
+        .collect::<String>()
+}
+
+/// Baris log hasil cek proxy per akun agar jelas akun mana yang benar lewat proxy.
+fn proxy_result_log_line(
+    label: &str,
+    proxy_active: bool,
+    ok: bool,
+    ip: &str,
+    other_ip: Option<&str>,
+) -> String {
+    if !proxy_active {
+        return if ok && !ip.is_empty() {
+            format!("[proxy] {label}: proxy nonaktif, IP keluar langsung {ip}")
+        } else {
+            format!("[proxy] {label}: proxy nonaktif, cek IP gagal")
+        };
+    }
+    if ok && !ip.is_empty() {
+        match other_ip {
+            Some(other) if other != ip => format!(
+                "[proxy] {label}: terhubung via proxy (IP keluar {ip}) BEDA dari akun lain ({other}), cek konfigurasi"
+            ),
+            _ => format!("[proxy] {label}: terhubung via proxy (IP keluar {ip})"),
+        }
+    } else {
+        format!("[proxy] {label}: GAGAL lewat proxy (tidak ada respons IP)")
+    }
 }
 
 /// Ambil id akun dari pesan IPC `switch` (kontrak dashboard: `id`).
@@ -2921,6 +2976,9 @@ impl App {
                     ] {
                         obj.insert(key.into(), if v >= 0 { serde_json::json!(v) } else { serde_json::Value::Null });
                     }
+                    // Status sementara untuk indikator "Mengecek proxy…" di UI;
+                    // tidak ikut disimpan ke accounts.json.
+                    obj.insert("proxy_checking".into(), serde_json::json!(acc.proxy_checking));
                 }
             }
         }
@@ -3040,6 +3098,11 @@ impl App {
         // Muat semua akun di belakang layar agar status login dan nama/email
         // tiap akun langsung terdeteksi untuk dashboard, tanpa harus diklik
         // satu per satu. Sesi tiap akun tetap terpisah per folder.
+        if self.proxy_active {
+            for acc in self.store.accounts.iter_mut() {
+                acc.proxy_checking = true;
+            }
+        }
         let ids: Vec<String> = self.store.accounts.iter().map(|a| a.id.clone()).collect();
         for id in &ids {
             self.ensure_view(id);
@@ -3047,6 +3110,46 @@ impl App {
 
         self.show_current();
         self.push_state();
+    }
+
+    fn clear_proxy_results(&mut self) {
+        for acc in self.store.accounts.iter_mut() {
+            acc.proxy_ip.clear();
+            acc.proxy_checked_at = 0;
+            acc.proxy_checking = false;
+        }
+    }
+
+    fn request_proxy_checks(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some(acc) = self.store.accounts.iter_mut().find(|a| &a.id == id) {
+                acc.proxy_checking = true;
+            }
+            self.ensure_view(id);
+            if let Some(view) = self.views.get(id) {
+                let _ = view.evaluate_script("window.__checkProxy && window.__checkProxy();");
+            }
+        }
+        self.push_state();
+    }
+
+    fn retry_proxy_checks(&mut self) {
+        let ids: Vec<String> = self
+            .store
+            .accounts
+            .iter()
+            .filter(|a| a.proxy_checking)
+            .map(|a| a.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            self.ensure_view(&id);
+            if let Some(view) = self.views.get(&id) {
+                let _ = view.evaluate_script("window.__checkProxy && window.__checkProxy();");
+            }
+        }
     }
 
     fn ensure_view(&mut self, id: &str) {
@@ -3062,6 +3165,10 @@ impl App {
             .replace(
                 "__AUTO_APPROVE__",
                 if self.store.auto_approve { "true" } else { "false" },
+            )
+            .replace(
+                "__PROXY_ACTIVE__",
+                if self.proxy_active { "true" } else { "false" },
             );
         let mut builder = WebViewBuilder::new_with_web_context(&mut context);
         #[cfg(windows)]
@@ -3456,6 +3563,7 @@ impl App {
         let bid = msg["broadcastId"].as_str().unwrap_or("").to_string();
         let acc = msg["accountId"].as_str().unwrap_or("").to_string();
         let ids = msg["messageIds"].as_array().cloned().unwrap_or_default();
+        let text = parse_broadcast_reply_text(msg);
         let now = now_unix();
         let mut matched = false;
         let mut label = acc.clone();
@@ -3471,7 +3579,7 @@ impl App {
         }
         if matched {
             self.emit_ui_event("broadcast_reply", &serde_json::json!({
-                "broadcastId": bid, "accountId": acc, "messageIds": ids
+                "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text
             }));
             self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
         }
@@ -3744,39 +3852,54 @@ impl App {
                 let ids: Vec<String> = if msg["type"].as_str() == Some("check_proxy_all") {
                     self.store.accounts.iter().map(|a| a.id.clone()).collect()
                 } else {
-                    vec![msg["id"].as_str().unwrap_or("").to_string()]
+                    let id = msg["id"].as_str().unwrap_or("").to_string();
+                    if self.store.accounts.iter().any(|a| a.id == id) {
+                        vec![id]
+                    } else {
+                        Vec::new()
+                    }
                 };
-                for id in &ids {
-                    if let Some(acc) = self.store.accounts.iter_mut().find(|a| &a.id == id) {
-                        acc.proxy_checking = true;
-                    }
-                    self.ensure_view(id);
-                    if let Some(view) = self.views.get(id) {
-                        let _ = view.evaluate_script(
-                            "window.__checkProxy && window.__checkProxy();");
-                    }
+                if !ids.is_empty() {
+                    self.request_proxy_checks(&ids);
+                    self.log_proxy(&format!("Cek proxy {} akun...", ids.len()));
                 }
-                self.log_proxy(&format!("Cek proxy {} akun...", ids.len()));
-                self.push_state();
             }
             Some("proxy_result") => {
                 let id = msg["id"].as_str().unwrap_or("").to_string();
                 let ip = msg["ip"].as_str().unwrap_or("").trim().to_string();
                 let ok = msg["ok"].as_bool().unwrap_or(false);
+                let via_proxy = self.proxy_active;
                 let mut label = id.clone();
+                let mut other_ip: Option<String> = None;
+                if let Some(acc) = self.store.accounts.iter().find(|a| a.id == id) {
+                    label = acc.name.clone();
+                }
+                if via_proxy {
+                    other_ip = self
+                        .store
+                        .accounts
+                        .iter()
+                        .find(|a| a.id != id && !a.proxy_ip.is_empty() && a.proxy_checked_at > 0)
+                        .map(|a| a.proxy_ip.clone());
+                }
                 if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
                     acc.proxy_checking = false;
                     acc.proxy_checked_at = now_unix();
                     if ok && !ip.is_empty() {
                         acc.proxy_ip = ip.clone();
+                    } else {
+                        acc.proxy_ip.clear();
                     }
-                    label = acc.name.clone();
-                }
-                if ok && !ip.is_empty() {
-                    self.log_proxy(&format!("{label}: IP keluar {ip}"));
                 } else {
-                    self.log_proxy(&format!("{label}: cek proxy GAGAL (tidak ada respons IP)"));
+                    return;
                 }
+                self.log_proxy(&proxy_result_log_line(
+                    &label,
+                    via_proxy,
+                    ok,
+                    &ip,
+                    other_ip.as_deref(),
+                ));
                 save_store(&self.dir, &self.store);
                 self.push_state();
             }
@@ -3806,6 +3929,7 @@ impl App {
                 let configured = !self.store.proxy_host.is_empty()
                     && !self.store.proxy_user.is_empty();
                 self.store.proxy_enabled = configured;
+                self.clear_proxy_results();
                 save_store(&self.dir, &self.store);
                 if let Some(mut child) = self.proxy_child.take() {
                     let _ = child.kill();
@@ -3833,9 +3957,13 @@ impl App {
                         self.store.proxy_ssh_port, self.store.proxy_local_port));
                     self.log_proxy(&status);
                     if self.proxy_active {
-                        // Muat ulang semua akun agar langsung lewat proxy.
+                        // Muat ulang semua akun agar langsung lewat proxy; halaman
+                        // akan otomatis melapor IP keluar untuk log per akun.
                         self.views.clear();
                         self.contexts.clear();
+                        for acc in self.store.accounts.iter_mut() {
+                            acc.proxy_checking = true;
+                        }
                         let ids: Vec<String> =
                             self.store.accounts.iter().map(|a| a.id.clone()).collect();
                         for id in &ids {
@@ -3866,6 +3994,7 @@ impl App {
                         self.push_state();
                     } else {
                         self.store.proxy_enabled = true;
+                        self.clear_proxy_results();
                         save_store(&self.dir, &self.store);
                         if self.proxy_child.is_none() {
                             let (child, status, pubkey) = start_proxy(
@@ -3876,12 +4005,32 @@ impl App {
                             self.proxy_pubkey = pubkey;
                             self.log_proxy(&status);
                         }
+                        if self.proxy_active {
+                            // Muat ulang webview agar benar-benar lewat tunnel;
+                            // halaman otomatis melapor IP keluar per akun.
+                            self.views.clear();
+                            self.contexts.clear();
+                            for acc in self.store.accounts.iter_mut() {
+                                acc.proxy_checking = true;
+                            }
+                            let ids: Vec<String> = self
+                                .store
+                                .accounts
+                                .iter()
+                                .map(|a| a.id.clone())
+                                .collect();
+                            for id in &ids {
+                                self.ensure_view(id);
+                            }
+                            self.show_current();
+                        }
                         self.update_message =
-                            "Proxy dinyalakan. Tutup & buka lagi app agar semua akun lewat proxy.".into();
+                            "Proxy dinyalakan. Semua akun dimuat ulang lewat proxy.".into();
                         self.push_state();
                     }
                 } else {
                     self.store.proxy_enabled = false;
+                    self.clear_proxy_results();
                     save_store(&self.dir, &self.store);
                     if let Some(mut child) = self.proxy_child.take() {
                         let _ = child.kill();
@@ -3889,8 +4038,17 @@ impl App {
                     self.proxy_active = false;
                     self.proxy_status = "Proxy mati (IP langsung).".into();
                     self.log_proxy("Proxy dimatikan manual.");
+                    // Muat ulang webview agar kembali memakai koneksi langsung.
+                    self.views.clear();
+                    self.contexts.clear();
+                    let ids: Vec<String> =
+                        self.store.accounts.iter().map(|a| a.id.clone()).collect();
+                    for id in &ids {
+                        self.ensure_view(id);
+                    }
+                    self.show_current();
                     self.update_message =
-                        "Proxy dimatikan. Tutup & buka lagi app agar berlaku.".into();
+                        "Proxy dimatikan. Akun dimuat ulang lewat koneksi langsung.".into();
                     self.push_state();
                 }
             }
@@ -4371,6 +4529,8 @@ fn main() {
                     }
                     // Minta snapshot pending berkala; push hanya bila berubah.
                     app.query_pending_approvals();
+                    // Cek proxy yang belum terjawab (mis. webview baru selesai load).
+                    app.retry_proxy_checks();
                 }
             }
             Event::UserEvent(UserEvent::ReloadUi) => {
@@ -4576,6 +4736,13 @@ mod proxy_tests {
         assert_eq!(again.proxy_password, "pw");
         assert_eq!(again.proxy_ssh_port, 2222);
         assert!(again.proxy_enabled);
+        // Password hanya ada di accounts.json lokal; data yang dikirim ke UI
+        // (accounts_json) tidak pernah memuat password proxy.
+        let raw = std::fs::read_to_string(dir.join("accounts.json")).unwrap();
+        assert!(raw.contains("\"proxy_password\": \"pw\""), "password harus tersimpan lokal");
+        let public_accounts = serde_json::to_string(&again.accounts).unwrap();
+        assert!(!public_accounts.contains("proxy_password"));
+        assert!(!public_accounts.contains("pw"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -4774,10 +4941,10 @@ const sendBtn = {
   disabled: false, isConnected: true,
   getAttribute(k) { return k === 'aria-label' ? 'Send' : null; },
   getBoundingClientRect() { return { width: 40, height: 30 }; },
-  click() { sendClicks++; setTimeout(() => { msgs.push({ id: 'm-user-1', role: 'user', turn: 't-new' }); }, 20); setTimeout(() => { msgs.push({ id: 'm-assist-1', role: 'assistant', turn: 't-new' }); }, 200); }
+  click() { sendClicks++; setTimeout(() => { msgs.push({ id: 'm-user-1', role: 'user', turn: 't-new' }); }, 20); setTimeout(() => { msgs.push({ id: 'm-assist-1', role: 'assistant', turn: 't-new', text: 'Halo dari Muse' }); }, 200); }
 };
 let msgs = [{ id: 'm-old', role: 'user', turn: 't-old' }];
-const msgEl = (m) => ({ getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; } });
+const msgEl = (m) => ({ innerText: m.text || '', textContent: m.text || '', getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; } });
 global.document = {
   querySelector(sel) { if (sel.indexOf('textarea') === 0) return ta; return null; },
   querySelectorAll(sel) {
@@ -4809,6 +4976,44 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         let replies: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_reply").collect();
         assert_eq!(replies.len(), 1, "{raw}");
         assert_eq!(replies[0]["messageIds"][0], "m-assist-1");
+        assert_eq!(replies[0]["text"], "Halo dari Muse");
+        assert_eq!(
+            parse_broadcast_reply_text(&serde_json::json!({"text": "x".repeat(5000)})).chars().count(),
+            4000
+        );
+    }
+
+    #[test]
+    fn check_proxy_reports_one_result_per_run_and_handles_failure() {
+        let block = extract_between(DETECTION_JS, "window.__checkProxy = function", "var lastSent");
+        let script = format!(
+            "global.window = global;\nglobal.ACCOUNT_ID = 'acc1';\nconst ipc = [];\nvar proxyCheckBusy = false;\nwindow.ipc = {{ postMessage(s) {{ ipc.push(JSON.parse(s)); }} }};\nwindow.__checkProxy = function{block}\n(async () => {{\n  global.fetch = () => Promise.resolve({{ json: () => Promise.resolve({{ ip: '203.0.113.7' }}) }});\n  window.__checkProxy(); window.__checkProxy();\n  await new Promise(r => setTimeout(r, 30));\n  const okRun = ipc.slice();\n  global.fetch = () => Promise.reject(new Error('offline'));\n  window.__checkProxy();\n  await new Promise(r => setTimeout(r, 30));\n  console.log(JSON.stringify({{ okRun, all: ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        assert_eq!(v["okRun"].as_array().unwrap().len(), 1, "{raw}");
+        assert_eq!(v["okRun"][0]["type"], "proxy_result", "{raw}");
+        assert_eq!(v["okRun"][0]["id"], "acc1", "{raw}");
+        assert_eq!(v["okRun"][0]["ip"], "203.0.113.7", "{raw}");
+        assert_eq!(v["okRun"][0]["ok"], true, "{raw}");
+        let all = v["all"].as_array().unwrap();
+        assert_eq!(all.len(), 2, "{raw}");
+        assert_eq!(all[1]["ok"], false, "{raw}");
+        assert_eq!(all[1]["ip"], "", "{raw}");
+    }
+
+    #[test]
+    fn proxy_result_log_distinguishes_proxied_and_direct_accounts() {
+        let via = proxy_result_log_line("Akun 1", true, true, "203.0.113.7", None);
+        assert!(via.contains("terhubung via proxy"), "{via}");
+        assert!(via.contains("203.0.113.7"), "{via}");
+        let mismatch = proxy_result_log_line("Akun 2", true, true, "198.51.100.9", Some("203.0.113.7"));
+        assert!(mismatch.contains("BEDA"), "{mismatch}");
+        let fail = proxy_result_log_line("Akun 1", true, false, "", None);
+        assert!(fail.contains("GAGAL lewat proxy"), "{fail}");
+        let direct = proxy_result_log_line("Akun 1", false, true, "198.51.100.9", None);
+        assert!(direct.contains("proxy nonaktif"), "{direct}");
+        assert!(direct.contains("langsung"), "{direct}");
     }
 
     #[test]
