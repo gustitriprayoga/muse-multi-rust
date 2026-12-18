@@ -272,6 +272,9 @@
   .st-chip.skipped{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
   .st-chip.failed{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
   .st-chip.queued{background:#E0F2FE;color:#0369A1;border-color:#7DD3FC}
+  .st-chip.unconfirmed{background:#FEF3C7;color:#92400E;border-color:#F59E0B}
+  .chat-bubble.chat-relay-out{background:#F5F3FF;border-color:#DDD6FE;border-bottom-right-radius:12px}
+  .chat-bubble.chat-relay-out .chat-meta{color:#5B21B6}
 
   /* proxy card */
   #proxyCard{background:var(--panel);padding:12px 20px}
@@ -976,7 +979,7 @@
 
   /* Broadcast */
   if (!window.__bcast) {
-    window.__bcast = { activeId: null, lastDoneId: null, targetIds: [], progress: {}, replies: [], sending: false, sel: {}, timer: null };
+    window.__bcast = { activeId: null, lastDoneId: null, relayRootId: null, targetIds: [], progress: {}, replies: [], relayMsgs: [], sending: false, sel: {}, timer: null };
   }
   function getBcast() { return window.__bcast; }
   function getRelay() {
@@ -1039,23 +1042,40 @@
       renderBroadcastResults();
     }, BCAST_IDLE_TIMEOUT_MS);
   }
+  function bcastStatusNorm(st) {
+    var s = String(st == null ? '' : st).toLowerCase();
+    if (s === 'unconfirmed' || s === 'not_confirmed' || s === 'delivery_unconfirmed' || s === 'not_delivered' || s === 'undelivered') return 'unconfirmed';
+    return s || 'queued';
+  }
   function bcastCounts(b) {
-    var c = { sent: 0, skipped: 0, failed: 0, pending: 0, total: b.targetIds.length };
+    var c = { sent: 0, unconfirmed: 0, skipped: 0, failed: 0, pending: 0, total: b.targetIds.length };
     b.targetIds.forEach(function (id) {
       var p = b.progress[id];
-      if (p && p.status === 'sent') c.sent++;
-      else if (p && p.status === 'skipped') c.skipped++;
-      else if (p && p.status === 'failed') c.failed++;
+      var st = p ? bcastStatusNorm(p.status) : 'queued';
+      if (st === 'sent') c.sent++;
+      else if (st === 'unconfirmed') c.unconfirmed++;
+      else if (st === 'skipped') c.skipped++;
+      else if (st === 'failed') c.failed++;
       else c.pending++;
     });
     return c;
   }
+  function bcastFamilyMatch(id) {
+    var b = getBcast();
+    if (!id) return true;
+    var roots = [b.activeId, b.relayRootId, b.lastDoneId];
+    for (var i = 0; i < roots.length; i++) {
+      var r = roots[i];
+      if (!r) continue;
+      if (id === r || id.indexOf(r + '-r') === 0) return true;
+    }
+    return false;
+  }
   function bcastAccepts(p) {
     if (!p || !p.broadcastId) return true;
     var b = getBcast();
-    if (b.activeId) return p.broadcastId === b.activeId;
-    if (b.lastDoneId) return p.broadcastId === b.lastDoneId;
-    return true;
+    if (!b.activeId && !b.relayRootId && !b.lastDoneId) return true;
+    return bcastFamilyMatch(p.broadcastId);
   }
   function selIds() {
     var b = getBcast();
@@ -1130,13 +1150,23 @@
             ? 'Mengirim satu per satu ke ' + b.targetIds.length + ' akun\u2026'
             : 'Dikirim ke ' + b.targetIds.length + ' akun satu per satu') + '</div></div>';
       }
+      if (b.relayMsgs && b.relayMsgs.length) {
+        b.relayMsgs.forEach(function (m) {
+          var toName = accountName(m.accountId);
+          html += '<div class="chat-bubble chat-out chat-relay-out" data-relay-out="' + esc(m.accountId) + '">' +
+            '<div class="chat-meta">Kamu \u2192 ' + esc(toName) +
+            '<span class="chat-relay-tag">Putaran ' + esc(m.hop) + (m.maxHops ? '/' + esc(m.maxHops) : '') + '</span></div>' +
+            '<div class="chat-text">' + esc(m.text) + '</div>' +
+            '<div class="chat-sub">Diteruskan otomatis dari balasan akun lain</div></div>';
+        });
+      }
       if (!html && !ids.length) {
         progHost.innerHTML = '<div class="empty-state">Belum ada pesan terkirim.</div>';
       } else {
         ids.forEach(function (id) {
           var p = b.progress[id];
-          var st = p ? p.status : 'queued';
-          var lbl = st === 'sent' ? 'Terkirim' : (st === 'skipped' ? 'Dilewati' : (st === 'failed' ? 'Gagal' : 'Menunggu giliran\u2026'));
+          var st = p ? bcastStatusNorm(p.status) : 'queued';
+          var lbl = st === 'sent' ? 'Terkirim' : (st === 'unconfirmed' ? 'Belum terkonfirmasi' : (st === 'skipped' ? 'Dilewati' : (st === 'failed' ? 'Gagal' : 'Menunggu giliran\u2026')));
           html += '<div class="chat-status-row"><span class="prog-name">' + esc(accountName(id)) + '</span>' +
             (p && p.detail ? '<span class="prog-detail" title="' + esc(p.detail) + '">' + esc(p.detail) + '</span>' : '') +
             '<span class="st-chip ' + esc(st) + '">' + esc(lbl) + '</span></div>';
@@ -1207,15 +1237,45 @@
     var b = getBcast();
     if (p.broadcastId && b.sending && b.activeId === p.broadcastId) bcastArmWatchdog(p.broadcastId);
     if (p.accountId) {
-      b.progress[p.accountId] = { status: p.status || 'queued', detail: p.detail || '' };
+      b.progress[p.accountId] = { status: bcastStatusNorm(p.status), detail: p.detail || '' };
     }
     if (b.sending) {
       var c = bcastCounts(b);
-      var done = c.sent + c.skipped + c.failed;
+      var done = c.sent + c.unconfirmed + c.skipped + c.failed;
       bcastSetMsg('Mengirim… ' + done + '/' + c.total + ' akun selesai', '');
     }
     renderBroadcastResults();
   };
+  window.onBroadcastRelay = function (m) {
+    if (!m || !bcastAccepts(m)) return;
+    var b = getBcast(), r = getRelay();
+    if (b.__relayStopped) return;
+    b.relayMsgs = b.relayMsgs || [];
+    b.relayMsgs.push({
+      accountId: m.accountId || '',
+      hop: numOrNull(m.hop) || 1,
+      maxHops: numOrNull(m.maxHops != null ? m.maxHops : m.max_hops) || r.maxHops,
+      text: String(m.text || '')
+    });
+    r.seen = true;
+    r.active = true;
+    if (m.hop != null) r.turn = numOrNull(m.hop) || r.turn;
+    if (m.maxHops != null) r.maxHops = numOrNull(m.maxHops) || r.maxHops;
+    if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = setTimeout(function () {
+      var rr = getRelay();
+      rr.timer = null;
+      if (!rr.active) return;
+      rr.active = false;
+      bcastSetMsg('Balas-balasan berhenti: tidak ada kabar dari proses latar selama 2 menit.', 'error');
+      renderBroadcastResults();
+    }, BCAST_IDLE_TIMEOUT_MS);
+    bcastSetMsg('Balas-balasan berjalan\u2026 putaran ' + r.turn + '/' + r.maxHops +
+      ' (balasan akun diteruskan otomatis ke akun lain).', '');
+    renderBroadcastResults();
+  };
+  window.addEventListener('broadcast_relay', function (ev) { if (ev && ev.detail) window.onBroadcastRelay(ev.detail); });
   window.onBroadcastReply = function (r) {
     if (!r || !bcastAccepts(r)) return;
     var b = getBcast();
@@ -1239,20 +1299,66 @@
   window.onBroadcastDone = function (p) {
     if (!p) p = {};
     var b = getBcast();
-    if (p.broadcastId && b.activeId && p.broadcastId !== b.activeId) return;
+    var r = getRelay();
+    if (p.broadcastId && !bcastFamilyMatch(p.broadcastId)) return;
     if (p.broadcastId && !b.activeId && b.lastDoneId === p.broadcastId) return;
     bcastClearWatchdog();
     if (b.targetIds.length) {
       b.targetIds.forEach(function (id) {
-        if (!b.progress[id]) b.progress[id] = { status: 'failed', detail: 'Tidak ada laporan dari proses broadcast' };
+        var cur = b.progress[id];
+        if (!cur) {
+          b.progress[id] = { status: 'failed', detail: 'Tidak ada laporan dari proses broadcast' };
+        } else if (bcastStatusNorm(cur.status) === 'queued') {
+          b.progress[id] = { status: 'failed', detail: 'Tidak ada laporan dari proses broadcast' };
+        }
       });
     }
     b.sending = false;
     b.lastDoneId = p.broadcastId || b.activeId || b.lastDoneId;
     if (!p.broadcastId || b.activeId === p.broadcastId) b.activeId = null;
-    var r = getRelay();
-    if (r.active && r.broadcastId === (p.broadcastId || b.lastDoneId) && !r.timer) {
-      if (r.startTimer) clearTimeout(r.startTimer);
+    var c = bcastCounts(b);
+    if (typeof p.sent === 'number' && typeof p.skipped === 'number' && typeof p.failed === 'number') {
+      c.unconfirmed = (typeof p.unconfirmed === 'number') ? p.unconfirmed : 0;
+      c.sent = p.sent; c.skipped = p.skipped; c.failed = p.failed; c.pending = 0;
+      c.total = (typeof p.total === 'number') ? p.total : (p.sent + p.skipped + p.failed + c.unconfirmed);
+    }
+    function doneSummary() {
+      return 'Broadcast selesai: ' + c.sent + ' terkirim' +
+        (c.unconfirmed ? ', ' + c.unconfirmed + ' belum terkonfirmasi' : '') +
+        ', ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.';
+    }
+    var doneKind = c.failed > 0 ? 'error' : (c.unconfirmed > 0 ? '' : 'ok');
+    var relayAck = (p.relay === true);
+    var relayNext = !!(p.relayNext || p.relay_next);
+    if (relayAck) {
+      if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
+      if (r.timer) { clearTimeout(r.timer); r.timer = null; }
+      r.seen = true;
+      var hopNow = numOrNull(p.hop); if (hopNow != null) r.turn = hopNow;
+      var hopsNow = numOrNull(p.maxHops != null ? p.maxHops : p.max_hops); if (hopsNow != null) r.maxHops = hopsNow;
+      if (p.stopped) {
+        r.active = false; r.stopped = true;
+        bcastSetMsg(doneSummary() + ' Balas-balasan dihentikan.', doneKind);
+        b.relayNote = '';
+        renderBroadcastResults();
+        return;
+      }
+      if (relayNext) {
+        r.active = true;
+        bcastSetMsg(doneSummary() + ' Meneruskan balasan ke akun lain\u2026 (putaran ' + (r.turn + 1) + '/' + r.maxHops + ')', '');
+        renderBroadcastResults();
+        return;
+      }
+      r.active = false;
+      var why = (r.turn >= r.maxHops)
+        ? ' Balas-balasan selesai: batas ' + r.maxHops + ' putaran tercapai.'
+        : (r.turn > 0 ? ' Balas-balasan selesai pada putaran ' + r.turn + '/' + r.maxHops + '.' : ' Belum ada balasan akun untuk diteruskan.');
+      bcastSetMsg(doneSummary() + why + (p.detail ? ' ' + p.detail : ''), doneKind);
+      b.relayNote = '';
+      renderBroadcastResults();
+      return;
+    }
+    if (r.active && !r.timer && !r.startTimer) {
       r.startTimer = setTimeout(function () {
         var rr = getRelay();
         rr.startTimer = null;
@@ -1262,16 +1368,10 @@
         renderBroadcastResults();
       }, 12000);
     }
-    b.sending = false;
-    var c = bcastCounts(b);
-    if (typeof p.sent === 'number' && typeof p.skipped === 'number' && typeof p.failed === 'number') {
-      c = { sent: p.sent, skipped: p.skipped, failed: p.failed, pending: 0,
-            total: (typeof p.total === 'number') ? p.total : (p.sent + p.skipped + p.failed) };
-    }
-    bcastSetMsg('Broadcast selesai: ' + c.sent + ' terkirim, ' + c.skipped + ' dilewati, ' + c.failed + ' gagal.' +
+    bcastSetMsg(doneSummary() +
       (b.relayNote ? ' ' + b.relayNote : '') +
       (p.detail ? ' ' + p.detail : ''),
-      c.failed > 0 ? 'error' : 'ok');
+      doneKind);
     b.relayNote = '';
     renderBroadcastResults();
   };
@@ -1317,9 +1417,15 @@
     if (r.timer) { clearTimeout(r.timer); r.timer = null; }
     r.active = false;
     var wasStopped = q.stopped || r.stopped;
-    b.relayNote = 'Balas-balasan ' + (wasStopped ? 'dihentikan' : 'selesai') + ': ' + r.turn + '/' + r.maxHops + ' putaran.' +
-      (q.detail ? ' ' + q.detail : '');
-    if (!b.sending) bcastSetMsg(b.relayNote, wasStopped ? '' : 'ok');
+    var msgEl = document.getElementById('broadcastMsg');
+    var prev = msgEl ? String(msgEl.textContent || '') : '';
+    var detail = (q.detail && prev.indexOf(q.detail) < 0) ? ' ' + q.detail : '';
+    var note = 'Balas-balasan ' + (wasStopped ? 'dihentikan' : 'selesai') + ': ' + r.turn + '/' + r.maxHops + ' putaran.' + detail;
+    b.relayNote = note;
+    if (!b.sending) {
+      var full = (prev.indexOf('Broadcast selesai') === 0) ? prev + ' ' + note : note;
+      bcastSetMsg(full, wasStopped ? '' : 'ok');
+    }
     renderBroadcastResults();
   };
   window.onRelayStopped = window.onRelayDone;
@@ -1924,7 +2030,8 @@
     if (r.startTimer) { clearTimeout(r.startTimer); r.startTimer = null; }
     if (r.timer) { clearTimeout(r.timer); r.timer = null; }
     var bid = 'b' + Date.now();
-    b.activeId = bid; b.lastDoneId = null; b.targetIds = ids.slice(); b.progress = {}; b.replies = [];
+    b.activeId = bid; b.lastDoneId = null; b.relayRootId = relayOn ? bid : null;
+    b.targetIds = ids.slice(); b.progress = {}; b.replies = []; b.relayMsgs = [];
     b.text = text;
     b.sending = true;
     b.relayNote = '';
@@ -1935,7 +2042,7 @@
     renderBroadcastResults();
     bcastArmWatchdog(bid);
     send({ type: 'broadcast_send', broadcastId: bid, text: text, accountIds: ids,
-           relayEnabled: relayOn, maxHops: hops });
+           relay: relayOn, relayEnabled: relayOn, maxHops: hops });
   }
   var bcSend = document.getElementById('broadcastSendBtn');
   if (bcSend) bcSend.onclick = function (ev) {
