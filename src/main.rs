@@ -1113,11 +1113,15 @@ const DETECTION_JS: &str = r##"
       };
       var deliveryNotConfirmed = function () {
         try {
+          var body = String(text || "").trim().toLowerCase();
           var uels = document.querySelectorAll('[data-message-item="true"][data-message-role="user"]');
           for (var u = 0; u < uels.length; u++) {
             var umid = uels[u].getAttribute("data-message-id") || "";
             if (!umid || baseMsg[umid]) continue;
-            if (deliveryFailRe.test(deliveryText(uels[u]))) return true;
+            var probe = deliveryText(uels[u]).toLowerCase();
+            // Jangan salah tuduh bila user memang mengetik frasa status itu.
+            if (body) probe = probe.split(body).join(" ");
+            if (deliveryFailRe.test(probe)) return true;
           }
         } catch (e) {}
         return false;
@@ -1174,7 +1178,7 @@ const DETECTION_JS: &str = r##"
         if (deliveryNotConfirmed()) {
           broadcastDone[key] = "failed";
           blog("warn", "delivery_not_confirmed", "Muse menampilkan Delivery not confirmed");
-          progress("failed", "Delivery not confirmed (pesan tidak terkirim)");
+          progress("unconfirmed", "Delivery not confirmed (pesan belum terkonfirmasi)");
           return;
         }
         await sleep(250);
@@ -1193,7 +1197,7 @@ const DETECTION_JS: &str = r##"
         if (deliveryNotConfirmed()) {
           broadcastDone[key] = "failed";
           blog("warn", "delivery_not_confirmed", "Muse menampilkan Delivery not confirmed");
-          progress("failed", "Delivery not confirmed (pesan tidak terkirim)");
+          progress("unconfirmed", "Delivery not confirmed (pesan belum terkonfirmasi)");
           return;
         }
         var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
@@ -3066,18 +3070,20 @@ fn logical_size(window: &Window) -> (f64, f64) {
     (size.width, size.height)
 }
 
-fn broadcast_tally(results: &HashMap<String, String>) -> (usize, usize, usize, usize) {
+fn broadcast_tally(results: &HashMap<String, String>) -> (usize, usize, usize, usize, usize) {
     let mut sent = 0;
     let mut skipped = 0;
     let mut failed = 0;
+    let mut unconfirmed = 0;
     for status in results.values() {
         match status.as_str() {
             "sent" => sent += 1,
             "skipped" => skipped += 1,
+            "unconfirmed" => unconfirmed += 1,
             _ => failed += 1,
         }
     }
-    (sent, skipped, failed, results.len())
+    (sent, skipped, failed, unconfirmed, results.len())
 }
 
 struct BroadcastCurrent {
@@ -3222,6 +3228,7 @@ fn record_broadcast_done_log(
     sent: usize,
     skipped: usize,
     failed: usize,
+    unconfirmed: usize,
     total: usize,
 ) {
     log.record(
@@ -3232,7 +3239,9 @@ fn record_broadcast_done_log(
         "",
         "",
         "done",
-        &format!("selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"),
+        &format!(
+            "selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal, {unconfirmed} belum terkonfirmasi (total {total})"
+        ),
     );
 }
 
@@ -4151,7 +4160,7 @@ impl App {
                 }));
             }
             self.emit_ui_event("broadcast_done", &serde_json::json!({
-                "broadcastId": bid, "sent": 0, "skipped": 0, "failed": total, "total": total,
+                "broadcastId": bid, "sent": 0, "skipped": 0, "failed": total, "unconfirmed": 0, "total": total,
                 "status": "failed", "detail": "Masih ada broadcast lain yang berjalan"
             }));
             return;
@@ -4308,7 +4317,7 @@ impl App {
                         forward = true;
                         release_view = true;
                     }
-                    "skipped" | "failed" => {
+                    "skipped" | "failed" | "unconfirmed" => {
                         job.results.insert(acc.clone(), status.clone());
                         job.current = None;
                         job.next_allowed_at = now + 3;
@@ -4323,7 +4332,7 @@ impl App {
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": acc, "status": out_status, "detail": detail
             }));
-            if out_status == "skipped" || out_status == "failed" {
+            if out_status == "skipped" || out_status == "failed" || out_status == "unconfirmed" {
                 self.log_proxy(&format!("[broadcast] {bid} {label}: {out_status} ({detail})"));
             }
             let (level, stage, message) = match status.as_str() {
@@ -4335,6 +4344,11 @@ impl App {
                 ),
                 "skipped" => ("warn", "skipped", format!("dilewati: {detail}")),
                 "failed" => ("error", "failed", format!("gagal: {detail}")),
+                "unconfirmed" => (
+                    "warn",
+                    "delivery_unconfirmed",
+                    format!("belum terkonfirmasi: {detail}"),
+                ),
                 "started" => ("ok", "started", "halaman akun siap, mulai mengirim".to_string()),
                 _ => ("info", "progress", format!("{status}: {detail}")),
             };
@@ -4441,7 +4455,7 @@ impl App {
             );
             return;
         }
-        let (sent, skipped, failed, total) = broadcast_tally(&job.results);
+        let (sent, skipped, failed, unconfirmed, total) = broadcast_tally(&job.results);
         for view in self.views.values() {
             let _ = view.evaluate_script(
                 "window.__museBroadcastCancel && window.__museBroadcastCancel();",
@@ -4465,6 +4479,7 @@ impl App {
             "sent": sent,
             "skipped": skipped,
             "failed": failed,
+            "unconfirmed": unconfirmed,
             "total": total,
             "relay": true,
             "hop": job.hop,
@@ -4664,10 +4679,10 @@ impl App {
             let Some(job) = self.active_broadcast.take() else {
                 return;
             };
-            let (sent, skipped, failed, total) = broadcast_tally(&job.results);
+            let (sent, skipped, failed, unconfirmed, total) = broadcast_tally(&job.results);
             self.broadcast_warm.clear();
             self.log_proxy(&format!(
-                "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"
+                "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal, {unconfirmed} belum terkonfirmasi (total {total})"
             ));
             let log_start = self.global_log.entries.len();
             record_broadcast_done_log(
@@ -4677,6 +4692,7 @@ impl App {
                 sent,
                 skipped,
                 failed,
+                unconfirmed,
                 total,
             );
             self.copy_global_log_from(log_start);
@@ -4738,6 +4754,7 @@ impl App {
                     "sent": sent,
                     "skipped": skipped,
                     "failed": failed,
+                    "unconfirmed": unconfirmed,
                     "total": total,
                     "relay": job.relay,
                     "hop": job.hop,
@@ -6186,13 +6203,13 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
             ipc.iter().all(|m| m["status"] != "sent"),
             "status sent tidak boleh dikirim saat Delivery not confirmed: {raw}"
         );
-        let failed: Vec<_> = ipc
+        let unconfirmed: Vec<_> = ipc
             .iter()
-            .filter(|m| m["type"] == "broadcast_progress" && m["status"] == "failed")
+            .filter(|m| m["type"] == "broadcast_progress" && m["status"] == "unconfirmed")
             .collect();
-        assert_eq!(failed.len(), 1, "{raw}");
+        assert_eq!(unconfirmed.len(), 1, "{raw}");
         assert!(
-            failed[0]["detail"].as_str().unwrap().contains("Delivery not confirmed"),
+            unconfirmed[0]["detail"].as_str().unwrap().contains("Delivery not confirmed"),
             "{raw}"
         );
         assert_eq!(
@@ -6707,9 +6724,10 @@ setTimeout(() => console.log(JSON.stringify({{ afterClick, afterApproval, midBro
         results.insert("a".to_string(), "sent".to_string());
         results.insert("b".to_string(), "skipped".to_string());
         results.insert("c".to_string(), "failed".to_string());
-        results.insert("d".to_string(), "queued".to_string());
-        let (sent, skipped, failed, total) = broadcast_tally(&results);
-        assert_eq!((sent, skipped, failed, total), (1, 1, 2, 4));
+        results.insert("d".to_string(), "unconfirmed".to_string());
+        results.insert("e".to_string(), "queued".to_string());
+        let (sent, skipped, failed, unconfirmed, total) = broadcast_tally(&results);
+        assert_eq!((sent, skipped, failed, unconfirmed, total), (1, 1, 2, 1, 5));
     }
 
     #[test]
@@ -7117,14 +7135,14 @@ mod global_log_tests {
             ("acc2".to_string(), "Akun 2".to_string(), "WhatsApp belum dicek".to_string()),
         ];
         record_broadcast_send_log(&mut log, 1_700_000_000, "bc-9", 2, &accounts);
-        record_broadcast_done_log(&mut log, 1_700_000_010, "bc-9", 1, 1, 0, 2);
+        record_broadcast_done_log(&mut log, 1_700_000_010, "bc-9", 1, 1, 0, 0, 2);
         let stages: Vec<&str> = log.entries.iter().map(|e| e.stage.as_str()).collect();
         assert_eq!(stages, vec!["start", "queued", "queued", "done"]);
         assert!(log.entries[0].message.contains("mulai bc-9: 2 akun"));
         assert!(log.entries[1].message.contains("antre (WhatsApp Connected)"));
         assert_eq!(log.entries[1].account_name, "Akun 1");
         assert_eq!(log.entries[2].account_name, "Akun 2");
-        assert!(log.entries[3].message.contains("1 terkirim, 1 dilewati, 0 gagal (total 2)"));
+        assert!(log.entries[3].message.contains("1 terkirim, 1 dilewati, 0 gagal, 0 belum terkonfirmasi (total 2)"));
     }
 
     #[test]
