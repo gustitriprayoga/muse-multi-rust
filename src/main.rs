@@ -5545,6 +5545,72 @@ fn load_window_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(img.rgba_data().to_vec(), img.width(), img.height()).ok()
 }
 
+/// Bit `WS_EX_TOPMOST` pada extended window style Windows.
+const WS_EX_TOPMOST: isize = 0x0000_0008;
+
+/// Hapus bit topmost dari extended window style (murni, bisa diuji di semua OS).
+fn strip_topmost_style(ex_style: isize) -> isize {
+    ex_style & !WS_EX_TOPMOST
+}
+
+#[cfg(windows)]
+mod win_zorder {
+    use super::{strip_topmost_style, Window, WS_EX_TOPMOST};
+    use tao::platform::windows::WindowExtWindows;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: *mut std::ffi::c_void,
+            insert_after: *mut std::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const GWL_EXSTYLE: i32 = -20;
+    const HWND_NOTOPMOST: *mut std::ffi::c_void = -2isize as *mut std::ffi::c_void;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+
+    pub fn is_topmost(window: &Window) -> bool {
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe { (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 }
+    }
+
+    /// Pastikan jendela utama berada di tumpukan z-order normal Windows, bukan
+    /// always-on-top. Mengembalikan true bila sebelumnya topmost terpasang.
+    pub fn release_topmost(window: &Window) -> bool {
+        let hwnd = window.hwnd() as *mut std::ffi::c_void;
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let was_topmost = (ex & WS_EX_TOPMOST) != 0;
+            if was_topmost {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, strip_topmost_style(ex));
+            }
+            // Selalu minta Windows menempatkan jendela di band normal; aman
+            // dipanggil walau jendela sudah bukan topmost.
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+            was_topmost
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 4 && args[1] == "--apply-update" {
@@ -5592,7 +5658,8 @@ fn main() {
     let mut window_builder = WindowBuilder::new()
         .with_title("Muse Multi Akun")
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+        .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+        .with_always_on_top(false);
     #[cfg(windows)]
     if let Some(icon) = load_window_icon() {
         window_builder = window_builder.with_window_icon(Some(icon));
@@ -5605,6 +5672,16 @@ fn main() {
             return;
         }
     };
+    #[cfg(windows)]
+    {
+        if win_zorder::release_topmost(&window) {
+            append_log_line(
+                &dir,
+                "window",
+                "window terdeteksi topmost saat start; dikembalikan ke tumpukan normal",
+            );
+        }
+    }
 
     let proxy_configured =
         !store.proxy_host.trim().is_empty() && !store.proxy_user.trim().is_empty();
@@ -5677,6 +5754,13 @@ fn main() {
                 app.broadcast_tick();
                 if app.last_periodic.elapsed() >= std::time::Duration::from_secs(15) {
                     app.last_periodic = std::time::Instant::now();
+                    #[cfg(windows)]
+                    if win_zorder::is_topmost(&app.window) {
+                        win_zorder::release_topmost(&app.window);
+                        app.log_proxy(
+                            "[window] jendela utama sempat topmost; dikembalikan ke tumpukan normal",
+                        );
+                    }
                     app.refresh_update();
                     // Webview tersembunyi bisa men-throttle timer JS; dorong scan
                     // identitas/usage dari sisi Rust tiap ~30 detik.
@@ -7177,5 +7261,26 @@ mod global_log_tests {
         let from = src.find(start).expect("awal blok tidak ditemukan") + start.len();
         let to = from + src[from..].find(end).expect("akhir blok tidak ditemukan");
         &src[from..to]
+    }
+}
+
+#[cfg(test)]
+mod window_zorder_tests {
+    use super::*;
+
+    #[test]
+    fn strip_topmost_style_removes_only_topmost_bit() {
+        assert_eq!(strip_topmost_style(0x0000_0108), 0x0000_0100);
+        assert_eq!(strip_topmost_style(0x0000_0100), 0x0000_0100);
+        assert_eq!(strip_topmost_style(0), 0);
+    }
+
+    #[test]
+    fn main_window_never_requests_always_on_top() {
+        let src = include_str!("main.rs");
+        let app = src.split("mod window_zorder_tests").next().unwrap();
+        assert!(app.contains(".with_always_on_top(false)"));
+        assert!(!app.contains(".with_always_on_top(true)"));
+        assert!(app.contains("HWND_NOTOPMOST"));
     }
 }
