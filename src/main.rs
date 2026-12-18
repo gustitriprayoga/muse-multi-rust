@@ -3680,14 +3680,14 @@ impl App {
             results,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
-        // "Lock sesi": bangunkan semua webview akun terpilih sekaligus di luar
-        // layar supaya halaman/sesi sudah siap sebelum giliran tiap akun. Tanpa
-        // ini, akun yang belum pernah dibuka baru dimuat saat gilirannya dan
-        // status tampak menggantung.
+        // "Lock sesi": bangunkan webview akun terpilih di luar layar supaya
+        // sesi/halaman sudah siap sebelum gilirannya. Dilakukan bertahap
+        // (3 akun awal, sisanya menyusul di tick) agar puluhan akun tidak
+        // sekaligus memakan memori.
         let warm_ids: Vec<String> = self
             .active_broadcast
             .as_ref()
-            .map(|job| job.queue.clone())
+            .map(|job| job.queue.iter().take(3).cloned().collect())
             .unwrap_or_default();
         for id in &warm_ids {
             self.broadcast_warm.insert(id.clone());
@@ -3816,6 +3816,18 @@ impl App {
             return;
         }
         let now = now_unix();
+        // Jaga beberapa akun berikutnya tetap "hangat" (sesi aktif) supaya
+        // giliran berikutnya tidak perlu memuat halaman dari nol.
+        let upcoming: Vec<String> = self
+            .active_broadcast
+            .as_ref()
+            .map(|job| job.queue.iter().take(4).cloned().collect())
+            .unwrap_or_default();
+        for id in upcoming {
+            if self.broadcast_warm.insert(id.clone()) {
+                self.wake_background_view(&id);
+            }
+        }
         let mut progress_events: Vec<(String, String, String, String)> = Vec::new();
         let mut reply_timeouts: Vec<(String, String)> = Vec::new();
         let mut start: Option<(String, String, String)> = None;
