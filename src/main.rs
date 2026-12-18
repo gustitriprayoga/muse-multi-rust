@@ -1937,6 +1937,20 @@ fn parse_switch_id(msg: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Mode tampilan yang dikirim ke UI: "dashboard" (statistik), "group_chat"
+/// (halaman penuh Grup Chat dari sidebar), atau "account" (webview akun).
+fn view_mode(show_dashboard: bool, show_group_chat: bool) -> &'static str {
+    if show_dashboard {
+        if show_group_chat {
+            "group_chat"
+        } else {
+            "dashboard"
+        }
+    } else {
+        "account"
+    }
+}
+
 /// Bentuk daftar approval yang dikirim ke dashboard.
 /// Kontrak tetap: `{accountId, count, items}` untuk setiap akun terdaftar.
 fn approvals_payload(
@@ -3010,6 +3024,8 @@ struct App {
     dashboard: Option<WebView>,
     /// true = panel utama menampilkan dashboard statistik (tampilan awal).
     show_dashboard: bool,
+    /// true = dashboard menampilkan halaman penuh Grup Chat (dari sidebar).
+    show_group_chat: bool,
     proxy: EventLoopProxy<UserEvent>,
     store: Store,
     dir: PathBuf,
@@ -3101,7 +3117,7 @@ impl App {
         serde_json::json!({
             "accounts": self.accounts_json(),
             "active": self.store.active,
-            "mode": if self.show_dashboard { "dashboard" } else { "account" },
+            "mode": view_mode(self.show_dashboard, self.show_group_chat),
             "launch_count": self.store.launch_count,
             "first_launch_at": self.store.first_launch_at,
             "last_launch_at": self.store.last_launch_at,
@@ -3391,6 +3407,7 @@ impl App {
         }
         self.store.active = Some(id.to_string());
         self.show_dashboard = false;
+        self.show_group_chat = false;
         if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == id) {
             acc.open_count += 1;
             acc.last_active_at = now_unix();
@@ -3992,10 +4009,18 @@ impl App {
             Some("detected") => self.handle_detected(&msg),
             Some("dashboard") => {
                 self.show_dashboard = true;
+                self.show_group_chat = false;
                 self.show_current();
                 self.push_state();
                 // Segarkan daftar pending tiap dashboard dibuka lagi.
                 self.refresh_pending_approvals(None);
+            }
+            Some("group_chat") => {
+                // Tombol sidebar: halaman penuh Grup Chat, bukan kartu di statistik.
+                self.show_dashboard = true;
+                self.show_group_chat = true;
+                self.show_current();
+                self.push_state();
             }
             Some("switch") => {
                 if let Some(id) = parse_switch_id(&msg) {
@@ -4018,6 +4043,7 @@ impl App {
                 self.store.accounts.push(acc);
                 self.store.active = Some(id);
                 self.show_dashboard = false;
+                self.show_group_chat = false;
                 save_store(&self.dir, &self.store);
                 self.show_current();
                 self.push_state();
@@ -4609,6 +4635,7 @@ impl App {
             }
             Some("reload") => {
                 self.show_dashboard = false;
+                self.show_group_chat = false;
                 if let Some(active) = &self.store.active {
                     if let Some(view) = self.views.get(active) {
                         let _ = view.reload();
@@ -4619,6 +4646,7 @@ impl App {
             }
             Some("home") => {
                 self.show_dashboard = false;
+                self.show_group_chat = false;
                 if let Some(active) = &self.store.active {
                     if let Some(view) = self.views.get(active) {
                         let _ = view.load_url(HOME_URL);
@@ -4758,6 +4786,7 @@ fn main() {
         dashboard: None,
         // Pertama kali app dibuka: tampilkan dashboard statistik dulu.
         show_dashboard: true,
+        show_group_chat: false,
         proxy,
         store,
         dir,
@@ -5993,4 +6022,32 @@ setTimeout(() => { host = 'muse.ai'; }, 400);
         assert_eq!(ipc.iter().filter(|m| m["type"] == "broadcast_reply").count(), 1, "{raw}");
     }
 
+}
+
+#[cfg(test)]
+mod view_mode_tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_group_chat_gets_its_own_full_page_mode() {
+        assert_eq!(view_mode(true, true), "group_chat");
+        assert_eq!(view_mode(true, false), "dashboard");
+        assert_eq!(view_mode(false, false), "account");
+        // Akun yang dibuka tidak boleh mewarisi mode grup chat.
+        assert_eq!(view_mode(false, true), "account");
+    }
+
+    #[test]
+    fn sidebar_button_and_dashboard_agree_on_group_chat_contract() {
+        let sidebar = include_str!("sidebar.html");
+        assert!(
+            sidebar.contains("type: 'group_chat'"),
+            "tombol sidebar harus mengirim IPC group_chat"
+        );
+        let dashboard = include_str!("dashboard.html");
+        assert!(
+            dashboard.contains("s.mode === 'group_chat'"),
+            "dashboard harus punya mode group_chat"
+        );
+    }
 }
