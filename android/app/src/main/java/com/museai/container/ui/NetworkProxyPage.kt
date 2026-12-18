@@ -184,7 +184,7 @@ fun NetworkProxyPage(
 
                 Text(
                     text = if (proxySupported) {
-                        "Aplikasi membuka tunnel SSH ke host ini, lalu membuat SOCKS5 lokal " +
+                        "Aplikasi membuka tunnel SSH ke host ini, lalu membuat HTTP proxy lokal " +
                             "127.0.0.1 untuk SELURUH aplikasi dan semua akun sekaligus " +
                             "(WebView Android tidak bisa proxy per akun). Tombol Tes IP juga " +
                             "melewati tunnel ini."
@@ -223,7 +223,7 @@ fun NetworkProxyPage(
 
                 Text(
                     text = "Tunnel SSH: isi host, port, user, dan password SSH. " +
-                        "Kredensial ini bukan proxy SOCKS/HTTP langsung.",
+                        "Kredensial ini adalah login server SSH, bukan proxy SOCKS/HTTP langsung.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MuseColors.TextSecondary
                 )

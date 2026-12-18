@@ -13,8 +13,8 @@ import java.util.concurrent.Executor
  * Proxy level-app untuk SELURUH WebView aplikasi (semua akun sekaligus) memakai
  * androidx.webkit ProxyController. Bukan per akun: WebView tidak mendukung proxy per instance.
  *
- * Proxy manual adalah tunnel SSH seperti versi Windows: SshTunnel membuka SOCKS5 lokal
- * di 127.0.0.1, lalu WebView diarahkan ke SOCKS5 lokal itu. Host SSH tidak pernah dipakai
+ * Proxy manual adalah tunnel SSH seperti versi Windows: SshTunnel membuka HTTP proxy lokal
+ * di 127.0.0.1, lalu WebView diarahkan ke HTTP proxy lokal itu. Host SSH tidak pernah dipakai
  * langsung sebagai proxy.
  *
  * Harus dipanggil di main thread. Bila konfigurasi tidak lengkap, override dibersihkan.
@@ -78,12 +78,12 @@ object AppProxy {
                     runCatching {
                         // Tanpa addDirect(): bila tunnel gagal, koneksi ditolak, bukan direct.
                         val config = ProxyConfig.Builder()
-                            .addProxyRule(SshTunnel.socksUrl(port))
+                            .addProxyRule(SshTunnel.proxyUrl(port))
                             .build()
                         ProxyController.getInstance().setProxyOverride(config, executor) {
                             username = ""
                             password = ""
-                            Log.i("AppProxy", "override aktif: SOCKS5 lokal port $port")
+                            Log.i("AppProxy", "override aktif: HTTP proxy lokal port $port")
                             onResult(true, message)
                         }
                     }.onFailure {
