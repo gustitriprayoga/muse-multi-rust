@@ -1038,6 +1038,15 @@ const DETECTION_JS: &str = r##"
           status: status, detail: String(detail || "").slice(0, 160) }));
       } catch (e) {}
     };
+    // Log global terstruktur: hanya tahap/ringkasan, tidak pernah teks pesan.
+    var blog = function (level, stage, message) {
+      try {
+        window.ipc.postMessage(JSON.stringify({ type: "broadcast_log",
+          broadcastId: String(bid), accountId: String(accountId),
+          level: String(level || "info"), stage: String(stage || ""),
+          message: String(message || "").slice(0, 200) }));
+      } catch (e) {}
+    };
     var sleep = settingsSleep;
     try {
       // Halaman akun yang baru dibuat bisa masih about:blank / sedang
@@ -1049,13 +1058,16 @@ const DETECTION_JS: &str = r##"
         if (/(^|\.)muse\.ai$/.test(location.hostname)) break;
         await sleep(250);
       }
+      blog("info", "page_check", "halaman dicek, host=" + String(location.hostname || "-"));
       progress("started", "Skrip diterima halaman");
-      if (!/(^|\.)muse\.ai$/.test(location.hostname)) { broadcastDone[key] = "skipped"; progress("skipped", "Bukan halaman muse.ai"); return; }
-      if (aaIsLogin()) { broadcastDone[key] = "skipped"; progress("skipped", "Belum login"); return; }
+      if (!/(^|\.)muse\.ai$/.test(location.hostname)) { blog("warn", "skipped", "bukan halaman muse.ai"); broadcastDone[key] = "skipped"; progress("skipped", "Bukan halaman muse.ai"); return; }
+      if (aaIsLogin()) { blog("warn", "skipped", "belum login"); broadcastDone[key] = "skipped"; progress("skipped", "Belum login"); return; }
       // Halaman akun bisa masih memuat saat broadcast dimulai (webview belum
       // pernah dibuka); tunggu composer muncul sebelum menyerah.
       var ta = null;
-      var composerEnd = Date.now() + 20000;
+      var composerStart = Date.now();
+      var composerEnd = composerStart + 20000;
+      blog("info", "composer_wait", "menunggu composer (maks 20 dtk)");
       while (Date.now() < composerEnd) {
         if (!alive()) return;
         ta = document.querySelector('textarea[aria-label="Message"]');
@@ -1069,7 +1081,8 @@ const DETECTION_JS: &str = r##"
         if (ta) break;
         await sleep(500);
       }
-      if (!ta) { broadcastDone[key] = "skipped"; progress("skipped", "Composer belum muncul (halaman akun belum siap)"); return; }
+      if (!ta) { blog("warn", "composer_missing", "composer tidak ditemukan dalam 20 dtk"); broadcastDone[key] = "skipped"; progress("skipped", "Composer belum muncul (halaman akun belum siap)"); return; }
+      blog("ok", "composer_found", "composer ditemukan setelah " + Math.round((Date.now() - composerStart) / 100) / 10 + " dtk");
       var baseMsg = {}, baseTurns = {};
       var before = document.querySelectorAll('[data-message-item="true"]');
       for (var i = 0; i < before.length; i++) {
@@ -1079,6 +1092,7 @@ const DETECTION_JS: &str = r##"
         if (btid) baseTurns[btid] = true;
       }
       ta.focus();
+      blog("info", "typing", "mengetik pesan (" + String(text || "").length + " karakter)");
       var setter = null;
       try {
         var proto = window.HTMLTextAreaElement && HTMLTextAreaElement.prototype;
@@ -1090,6 +1104,7 @@ const DETECTION_JS: &str = r##"
       catch (e) { ta.dispatchEvent(new Event("input", { bubbles: true })); }
       ta.dispatchEvent(new Event("change", { bubbles: true }));
       var send = null;
+      blog("info", "send_wait", "menunggu tombol Send aktif (maks 10 dtk)");
       for (var t = 0; t < 100; t++) {
         if (!alive()) return;
         var cands = document.querySelectorAll('button[aria-label="Send"], button[aria-label*="send" i]');
@@ -1103,8 +1118,9 @@ const DETECTION_JS: &str = r##"
         await sleep(100);
       }
       if (!alive()) return;
-      if (!send) { broadcastDone[key] = "failed"; progress("failed", "Tombol Send tidak aktif"); return; }
+      if (!send) { blog("warn", "send_inactive", "tombol Send tidak aktif setelah 10 dtk"); broadcastDone[key] = "failed"; progress("failed", "Tombol Send tidak aktif"); return; }
       if (typeof aaClick === "function") aaClick(send); else send.click();
+      blog("ok", "send_clicked", "tombol Send diklik");
       broadcastDone[key] = "sent";
       var userIds = [];
       var userEnd = Date.now() + 8000;
@@ -1120,8 +1136,12 @@ const DETECTION_JS: &str = r##"
         await sleep(150);
       }
       if (!alive()) return;
+      blog("ok", "sent", userIds.length ? "terkirim dengan ID pesan" : "terkirim tanpa ID pesan");
       progress("sent", userIds.length ? "Terkirim" : "Terkirim (ID pesan belum terbaca)");
-      var replyEnd = Date.now() + 45000;
+      var replyStart = Date.now();
+      var replyEnd = replyStart + 45000;
+      var nextBeat = 10;
+      blog("info", "waiting_reply", "mulai menunggu balasan (maks 45 dtk)");
       while (Date.now() < replyEnd) {
         if (!alive()) return;
         var aels = document.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]');
@@ -1139,6 +1159,7 @@ const DETECTION_JS: &str = r##"
         }
         if (replyIds.length) {
           broadcastDone[key] = "done";
+          blog("ok", "reply_detected", "balasan terdeteksi (" + replyIds.length + " pesan)");
           try {
             window.ipc.postMessage(JSON.stringify({ type: "broadcast_reply",
               broadcastId: String(bid), accountId: String(accountId), messageIds: replyIds.slice(0, 10),
@@ -1146,11 +1167,17 @@ const DETECTION_JS: &str = r##"
           } catch (e) {}
           return;
         }
+        var elapsed = Math.floor((Date.now() - replyStart) / 1000);
+        if (elapsed >= nextBeat && elapsed < 45) {
+          blog("info", "waiting_reply", "masih menunggu balasan, " + elapsed + "/45 dtk");
+          nextBeat += 10;
+        }
         await sleep(1000);
       }
-      if (alive()) { broadcastDone[key] = "done"; progress("reply_timeout", "Terkirim, balasan belum terdeteksi dalam 45 detik"); }
+      if (alive()) { blog("warn", "reply_timeout", "balasan belum terdeteksi dalam 45 dtk"); broadcastDone[key] = "done"; progress("reply_timeout", "Terkirim, balasan belum terdeteksi dalam 45 detik"); }
     } catch (e) {
       broadcastDone[key] = "failed";
+      blog("error", "js_error", "error JS: " + String(e && e.message || e).slice(0, 120));
       progress("failed", "Error: " + String(e && e.message || e).slice(0, 120));
     } finally {
       broadcastRunning = Math.max(0, broadcastRunning - 1);
@@ -2277,6 +2304,7 @@ enum UserEvent {
     ReloadUi,
     BuildLog(String),
     UpdateCheck(UpdateCheckResult),
+    FlushGlobalLog,
 }
 
 fn ui_event_handler_name(name: &str) -> String {
@@ -3006,6 +3034,154 @@ struct BroadcastCurrent {
     deadline: u64,
     /// Waktu terakhir skrip broadcast dikirim ulang (halaman belum siap).
     last_nudge: u64,
+    /// Awal dan panjang tahap berjalan, untuk heartbeat log global.
+    stage_since: u64,
+    stage_budget: u64,
+    last_heartbeat: u64,
+}
+
+/// Satu entri log global terstruktur untuk panel Log Global di dashboard.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalLogEntry {
+    ts: u64,
+    time: String,
+    level: String,
+    scope: String,
+    broadcast_id: String,
+    account_id: String,
+    account_name: String,
+    stage: String,
+    message: String,
+}
+
+/// Ring buffer log global (terbaru di akhir). Tidak memuat teks pesan user,
+/// token, cookie, atau password.
+struct GlobalLog {
+    entries: std::collections::VecDeque<GlobalLogEntry>,
+    capacity: usize,
+}
+
+impl GlobalLog {
+    const DEFAULT_CAPACITY: usize = 300;
+
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: std::collections::VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn record(
+        &mut self,
+        now: u64,
+        level: &str,
+        scope: &str,
+        broadcast_id: &str,
+        account_id: &str,
+        account_name: &str,
+        stage: &str,
+        message: &str,
+    ) {
+        let level = match level {
+            "ok" | "warn" | "error" => level,
+            _ => "info",
+        };
+        while self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(GlobalLogEntry {
+            ts: now,
+            time: fmt_time_wib(now),
+            level: level.to_string(),
+            scope: scope.to_string(),
+            broadcast_id: broadcast_id.to_string(),
+            account_id: account_id.to_string(),
+            account_name: account_name.to_string(),
+            stage: stage.to_string(),
+            message: message.to_string(),
+        });
+    }
+
+    fn snapshot_json(&self) -> serde_json::Value {
+        serde_json::json!({ "entries": self.entries.iter().collect::<Vec<_>>() })
+    }
+
+    fn format_line(entry: &GlobalLogEntry) -> String {
+        let mut ctx = String::new();
+        if !entry.broadcast_id.is_empty() {
+            ctx.push_str(&entry.broadcast_id);
+            ctx.push(' ');
+        }
+        if !entry.account_name.is_empty() {
+            ctx.push_str(&entry.account_name);
+        } else if !entry.account_id.is_empty() {
+            ctx.push_str(&entry.account_id);
+        }
+        let who = if ctx.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" {}", ctx.trim())
+        };
+        format!(
+            "[{}] [{}] [{}]{}: {}",
+            entry.time, entry.scope, entry.stage, who, entry.message
+        )
+    }
+}
+
+/// Catat mulai + daftar akun antre ke log global (dipakai handle_broadcast_send
+/// dan diuji terpisah tanpa WebView).
+fn record_broadcast_send_log(
+    log: &mut GlobalLog,
+    now: u64,
+    bid: &str,
+    count: usize,
+    accounts: &[(String, String, String)],
+) {
+    log.record(
+        now,
+        "info",
+        "broadcast",
+        bid,
+        "",
+        "",
+        "start",
+        &format!("mulai {bid}: {count} akun"),
+    );
+    for (id, name, wa) in accounts {
+        log.record(
+            now,
+            "info",
+            "broadcast",
+            bid,
+            id,
+            name,
+            "queued",
+            &format!("antre ({wa})"),
+        );
+    }
+}
+
+fn record_broadcast_done_log(
+    log: &mut GlobalLog,
+    now: u64,
+    bid: &str,
+    sent: usize,
+    skipped: usize,
+    failed: usize,
+    total: usize,
+) {
+    log.record(
+        now,
+        "ok",
+        "broadcast",
+        bid,
+        "",
+        "",
+        "done",
+        &format!("selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"),
+    );
 }
 
 struct BroadcastJob {
@@ -3047,6 +3223,11 @@ struct App {
     proxy_pubkey: String,
     proxy_password: String,
     proxy_log: Vec<String>,
+    /// Ring buffer log global terstruktur (terpisah dari proxy_log).
+    global_log: GlobalLog,
+    global_log_dirty: bool,
+    global_log_flush_scheduled: bool,
+    global_log_last_push: Option<std::time::Instant>,
     /// Penghitung tick event loop untuk memicu scan berkala webview akun.
     scan_tick: u64,
     last_periodic: std::time::Instant,
@@ -3077,6 +3258,93 @@ impl App {
         {
             let _ = writeln!(f, "{line}");
         }
+    }
+
+    fn account_name(&self, id: &str) -> String {
+        if id.is_empty() {
+            return String::new();
+        }
+        self.store
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// Tambah entri log global, tulis salinan ke proxy.log, lalu push ke
+    /// dashboard (throttle ~10x/detik; entri terakhir tetap dikirim menyusul).
+    fn log_global(
+        &mut self,
+        level: &str,
+        scope: &str,
+        bid: &str,
+        account_id: &str,
+        stage: &str,
+        message: &str,
+    ) {
+        let now = now_unix();
+        let name = self.account_name(account_id);
+        self.global_log
+            .record(now, level, scope, bid, account_id, &name, stage, message);
+        if let Some(entry) = self.global_log.entries.back() {
+            let line = GlobalLog::format_line(entry);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("proxy.log"))
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        self.global_log_dirty = true;
+        self.flush_global_log(false);
+    }
+
+    /// Tulis salinan entri log global mulai indeks `from` ke proxy.log lokal.
+    fn copy_global_log_from(&self, from: usize) {
+        use std::io::Write;
+        let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("proxy.log"))
+        else {
+            return;
+        };
+        for entry in self.global_log.entries.iter().skip(from) {
+            let _ = writeln!(f, "{}", GlobalLog::format_line(entry));
+        }
+    }
+
+    fn flush_global_log(&mut self, force: bool) {
+        if !self.global_log_dirty && !force {
+            return;
+        }
+        let interval = std::time::Duration::from_millis(100);
+        let elapsed = self
+            .global_log_last_push
+            .map(|t| t.elapsed())
+            .unwrap_or(interval);
+        if elapsed >= interval {
+            self.global_log_dirty = false;
+            self.global_log_last_push = Some(std::time::Instant::now());
+            let payload = self.global_log.snapshot_json();
+            self.emit_ui_event("global_log", &payload);
+        } else if !self.global_log_flush_scheduled {
+            self.global_log_flush_scheduled = true;
+            let proxy = self.proxy.clone();
+            let wait = interval.saturating_sub(elapsed);
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let _ = proxy.send_event(UserEvent::FlushGlobalLog);
+            });
+        }
+    }
+
+    fn push_global_log_now(&self) {
+        let payload = self.global_log.snapshot_json();
+        self.emit_ui_event("global_log", &payload);
     }
 
     fn accounts_json(&self) -> serde_json::Value {
@@ -3322,6 +3590,14 @@ impl App {
             Ok(v) => v,
             Err(e) => {
                 self.log_proxy(&format!("[webview] gagal membuat webview akun {id}: {e}"));
+                self.log_global(
+                    "error",
+                    "system",
+                    "",
+                    id,
+                    "webview_gagal",
+                    &format!("gagal membuat webview akun: {e}"),
+                );
                 return;
             }
         };
@@ -3353,16 +3629,70 @@ impl App {
     /// halaman melapor "started", karena webview yang baru dibuat bisa belum
     /// siap menerima skrip saat gilirannya mulai.
     fn dispatch_broadcast_script(&mut self, bid: &str, acc: &str, text: &str) {
+        let had_view = self.views.contains_key(acc);
+        if !had_view {
+            self.log_global(
+                "info",
+                "broadcast",
+                bid,
+                acc,
+                "webview_belum_ada",
+                "webview belum tersedia, mencoba membuat lewat wake_background_view",
+            );
+        }
         self.wake_background_view(acc);
+        if !self.views.contains_key(acc) {
+            self.log_global(
+                "error",
+                "broadcast",
+                bid,
+                acc,
+                "webview_gagal",
+                "webview tidak tersedia setelah wake_background_view (gagal dibuat)",
+            );
+            return;
+        }
+        self.log_global(
+            "info",
+            "broadcast",
+            bid,
+            acc,
+            if had_view { "webview_siap" } else { "webview_dibuat" },
+            if had_view {
+                "webview ada, dibangunkan di latar belakang"
+            } else {
+                "webview dibuat/dibangunkan di latar belakang"
+            },
+        );
         let script = format!(
             "window.__museBroadcastAccount && window.__museBroadcastAccount({},{},{});",
             serde_json::to_string(bid).unwrap_or_else(|_| "\"\"".into()),
             serde_json::to_string(acc).unwrap_or_else(|_| "\"\"".into()),
             serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
         );
-        if let Some(view) = self.views.get(acc) {
-            if view.evaluate_script(&script).is_err() {
+        let result = match self.views.get(acc) {
+            Some(view) => view.evaluate_script(&script),
+            None => return,
+        };
+        match result {
+            Ok(_) => self.log_global(
+                "info",
+                "broadcast",
+                bid,
+                acc,
+                "script_sent",
+                "skrip broadcast dikirim ke halaman (evaluate_script Ok)",
+            ),
+            Err(e) => {
                 self.log_proxy(&format!("[broadcast] {bid} {acc}: skrip belum terkirim, dicoba lagi"));
+                self.log_global(
+                    "warn",
+                    "broadcast",
+                    bid,
+                    acc,
+                    "script_failed",
+                    &format!("gagal mengirim skrip: {e}"),
+                );
             }
         }
     }
@@ -3627,8 +3957,17 @@ impl App {
 
     fn handle_broadcast_send(&mut self, msg: &serde_json::Value) {
         let text = msg["text"].as_str().unwrap_or("").trim().to_string();
+        let req_bid = msg["broadcastId"].as_str().unwrap_or("").trim().to_string();
         if text.is_empty() {
             self.log_proxy("[broadcast] ditolak: teks kosong");
+            self.log_global(
+                "warn",
+                "broadcast",
+                &req_bid,
+                "",
+                "rejected",
+                "broadcast_send ditolak: teks kosong",
+            );
             return;
         }
         let mut ids: Vec<String> = Vec::new();
@@ -3643,20 +3982,44 @@ impl App {
         }
         if ids.is_empty() {
             self.log_proxy("[broadcast] ditolak: accountIds kosong");
+            self.log_global(
+                "warn",
+                "broadcast",
+                &req_bid,
+                "",
+                "rejected",
+                "broadcast_send ditolak: accountIds kosong",
+            );
             return;
         }
-        let mut bid = msg["broadcastId"].as_str().unwrap_or("").trim().to_string();
+        let mut bid = req_bid;
         if bid.is_empty() {
             self.broadcast_seq = self.broadcast_seq.wrapping_add(1);
             bid = format!("bc-{}-{}", now_unix(), self.broadcast_seq);
         }
         if self.broadcast_seen.contains(&bid) {
             self.log_proxy(&format!("[broadcast] {bid} duplikat diabaikan"));
+            self.log_global(
+                "warn",
+                "broadcast",
+                &bid,
+                "",
+                "rejected",
+                "broadcast_send duplikat diabaikan",
+            );
             return;
         }
         self.broadcast_seen.insert(bid.clone());
         if self.active_broadcast.is_some() {
             self.log_proxy(&format!("[broadcast] {bid} ditolak: masih ada broadcast aktif"));
+            self.log_global(
+                "warn",
+                "broadcast",
+                &bid,
+                "",
+                "rejected",
+                "broadcast ditolak: masih ada broadcast aktif",
+            );
             let total = ids.len();
             for id in &ids {
                 self.emit_ui_event("broadcast_progress", &serde_json::json!({
@@ -3671,17 +4034,14 @@ impl App {
             return;
         }
         let count = ids.len();
-        let wa_labels: Vec<(String, String)> = ids
+        let wa_labels: Vec<(String, String, String)> = ids
             .iter()
             .map(|id| {
-                let label = self
-                    .store
-                    .accounts
-                    .iter()
-                    .find(|a| &a.id == id)
-                    .map(whatsapp_status_label)
-                    .unwrap_or("Akun tidak ditemukan");
-                (id.clone(), label.to_string())
+                let (name, label) = match self.store.accounts.iter().find(|a| &a.id == id) {
+                    Some(acc) => (acc.name.clone(), whatsapp_status_label(acc).to_string()),
+                    None => (id.clone(), "Akun tidak ditemukan".to_string()),
+                };
+                (id.clone(), name, label)
             })
             .collect();
         let results = ids
@@ -3697,6 +4057,10 @@ impl App {
             results,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
+        let log_start = self.global_log.entries.len();
+        record_broadcast_send_log(&mut self.global_log, now_unix(), &bid, count, &wa_labels);
+        self.copy_global_log_from(log_start);
+        self.global_log_dirty = true;
         // "Lock sesi": bangunkan webview akun terpilih di luar layar supaya
         // sesi/halaman sudah siap sebelum gilirannya. Dilakukan bertahap
         // (3 akun awal, sisanya menyusul di tick) agar puluhan akun tidak
@@ -3708,7 +4072,22 @@ impl App {
             .unwrap_or_default();
         for id in &warm_ids {
             self.broadcast_warm.insert(id.clone());
+            let existed = self.views.contains_key(id);
             self.wake_background_view(id);
+            if !existed {
+                self.log_global(
+                    "info",
+                    "broadcast",
+                    &bid,
+                    id,
+                    "warm",
+                    if self.views.contains_key(id) {
+                        "sesi disiapkan: webview dibuat/dibangunkan di latar belakang"
+                    } else {
+                        "sesi gagal disiapkan: webview tidak tersedia"
+                    },
+                );
+            }
         }
         if !warm_ids.is_empty() {
             self.log_proxy(&format!(
@@ -3716,12 +4095,12 @@ impl App {
                 warm_ids.len()
             ));
         }
-        for (id, wa) in wa_labels {
-            self.log_proxy(&format!("[broadcast] {bid} {id}: antre ({wa})"));
+        for (id, _name, wa) in &wa_labels {
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": id, "status": "queued", "detail": wa
             }));
         }
+        self.flush_global_log(false);
         self.broadcast_tick();
     }
 
@@ -3749,6 +4128,9 @@ impl App {
                             if cur.stage == "starting" {
                                 cur.stage = "running".into();
                                 cur.deadline = now + 120;
+                                cur.stage_since = now;
+                                cur.stage_budget = 120;
+                                cur.last_heartbeat = now;
                                 started_now = true;
                             }
                         }
@@ -3759,6 +4141,9 @@ impl App {
                             if cur.stage != "waiting_reply" {
                                 cur.stage = "waiting_reply".into();
                                 cur.deadline = now + 45;
+                                cur.stage_since = now;
+                                cur.stage_budget = 45;
+                                cur.last_heartbeat = now;
                                 forward = true;
                             }
                         }
@@ -3790,14 +4175,46 @@ impl App {
             if out_status == "skipped" || out_status == "failed" {
                 self.log_proxy(&format!("[broadcast] {bid} {label}: {out_status} ({detail})"));
             }
+            let (level, stage, message) = match status.as_str() {
+                "sent" => ("ok", "sent", format!("terkirim: {detail}")),
+                "reply_timeout" => (
+                    "warn",
+                    "reply_timeout",
+                    format!("terkirim, balasan belum terdeteksi: {detail}"),
+                ),
+                "skipped" => ("warn", "skipped", format!("dilewati: {detail}")),
+                "failed" => ("error", "failed", format!("gagal: {detail}")),
+                "started" => ("ok", "started", "halaman akun siap, mulai mengirim".to_string()),
+                _ => ("info", "progress", format!("{status}: {detail}")),
+            };
+            self.log_global(level, "broadcast", &bid, &acc, stage, &message);
         }
         if started_now {
             self.log_proxy(&format!("[broadcast] {bid} {label}: halaman akun siap, mulai mengirim"));
+            self.log_global(
+                "ok",
+                "broadcast",
+                &bid,
+                &acc,
+                "started",
+                "halaman akun siap, mulai mengirim",
+            );
         }
         if release_view {
             self.broadcast_warm.remove(&acc);
             self.show_current();
         }
+    }
+
+    /// Log terstruktur dari halaman akun (DETECTION_JS): hanya tahap dan
+    /// ringkasan, tanpa teks pesan user, token, cookie, atau password.
+    fn handle_broadcast_log(&mut self, msg: &serde_json::Value) {
+        let bid = msg["broadcastId"].as_str().unwrap_or("").chars().take(80).collect::<String>();
+        let acc = msg["accountId"].as_str().unwrap_or("").chars().take(80).collect::<String>();
+        let level = msg["level"].as_str().unwrap_or("info");
+        let stage = msg["stage"].as_str().unwrap_or("js").chars().take(40).collect::<String>();
+        let message = msg["message"].as_str().unwrap_or("").chars().take(200).collect::<String>();
+        self.log_global(level, "broadcast", &bid, &acc, &stage, &message);
     }
 
     fn handle_broadcast_reply(&mut self, msg: &serde_json::Value) {
@@ -3823,6 +4240,14 @@ impl App {
                 "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text
             }));
             self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
+            self.log_global(
+                "ok",
+                "broadcast",
+                &bid,
+                &acc,
+                "reply_detected",
+                &format!("balasan terdeteksi ({} pesan)", ids.len()),
+            );
             self.broadcast_warm.remove(&acc);
             self.show_current();
         }
@@ -3851,30 +4276,77 @@ impl App {
         let mut nudge: Option<(String, String, String)> = None;
         let mut done_id: Option<String> = None;
         let mut skipped_invalid: Vec<(String, String)> = Vec::new();
+        let mut stage_logs: Vec<(String, String, String, String, String)> = Vec::new();
         let mut restore_view = false;
         if let Some(job) = self.active_broadcast.as_mut() {
             let job_text = job.text.clone();
-            let mut expired: Option<(String, bool)> = None;
+            let mut expired: Option<(String, bool, String, u64)> = None;
             let mut retry: Option<String> = None;
             if let Some(cur) = job.current.as_mut() {
                 if now > cur.deadline {
-                    expired = Some((cur.account_id.clone(), cur.stage == "waiting_reply"));
-                } else if cur.stage == "starting" && now >= cur.last_nudge + 4 {
-                    // Webview yang baru dibuat bisa menerima evaluate_script
-                    // sebelum halaman siap. Kirim ulang skrip sampai halaman
-                    // melapor "started", bukan menggantung lalu timeout.
-                    cur.last_nudge = now;
-                    retry = Some(cur.account_id.clone());
+                    expired = Some((
+                        cur.account_id.clone(),
+                        cur.stage == "waiting_reply",
+                        cur.stage.clone(),
+                        cur.stage_budget,
+                    ));
+                } else {
+                    if cur.stage == "starting" && now >= cur.last_nudge + 4 {
+                        // Webview yang baru dibuat bisa menerima evaluate_script
+                        // sebelum halaman siap. Kirim ulang skrip sampai halaman
+                        // melapor "started", bukan menggantung lalu timeout.
+                        cur.last_nudge = now;
+                        retry = Some(cur.account_id.clone());
+                    }
+                    if now >= cur.last_heartbeat + 10 {
+                        cur.last_heartbeat = now;
+                        let elapsed = now.saturating_sub(cur.stage_since);
+                        let (stage, message) = if cur.stage == "waiting_reply" {
+                            (
+                                "waiting_reply",
+                                format!("masih menunggu balasan, {elapsed}/{} dtk", cur.stage_budget),
+                            )
+                        } else {
+                            (
+                                "waiting_webview",
+                                format!(
+                                    "masih menunggu respons webview (tahap {}), {elapsed}/{} dtk",
+                                    cur.stage, cur.stage_budget
+                                ),
+                            )
+                        };
+                        stage_logs.push((
+                            "info".into(),
+                            job.id.clone(),
+                            cur.account_id.clone(),
+                            stage.into(),
+                            message,
+                        ));
+                    }
                 }
             }
-            if let Some((acc, waiting_reply)) = expired {
+            if let Some((acc, waiting_reply, stage, budget)) = expired {
                 if waiting_reply {
                     // Kirim sudah sukses; jangan ubah hasil menjadi gagal hanya karena
                     // balasan agent belum muncul.
                     job.results.insert(acc.clone(), "sent".into());
+                    stage_logs.push((
+                        "warn".into(),
+                        job.id.clone(),
+                        acc.clone(),
+                        "timeout".into(),
+                        format!("timeout menunggu balasan ({budget} dtk)"),
+                    ));
                     reply_timeouts.push((job.id.clone(), acc));
                 } else {
                     job.results.insert(acc.clone(), "failed".into());
+                    stage_logs.push((
+                        "error".into(),
+                        job.id.clone(),
+                        acc.clone(),
+                        "timeout".into(),
+                        format!("timeout tahap {stage} saat menunggu respons webview ({budget} dtk)"),
+                    ));
                     progress_events.push((
                         job.id.clone(),
                         acc,
@@ -3897,7 +4369,17 @@ impl App {
                         stage: "starting".into(),
                         deadline: now + 60,
                         last_nudge: now,
+                        stage_since: now,
+                        stage_budget: 60,
+                        last_heartbeat: now,
                     });
+                    stage_logs.push((
+                        "info".into(),
+                        job.id.clone(),
+                        acc_id.clone(),
+                        "dequeue".into(),
+                        "diambil dari antrean, mulai giliran".into(),
+                    ));
                     start = Some((job.id.clone(), acc_id, job.text.clone()));
                     break;
                 } else {
@@ -3910,6 +4392,9 @@ impl App {
                 restore_view = true;
             }
         }
+        for (level, bid, acc, stage, message) in stage_logs {
+            self.log_global(&level, "broadcast", &bid, &acc, &stage, &message);
+        }
         for (bid, acc) in reply_timeouts {
             let label = self.store.accounts.iter().find(|a| a.id == acc).map(|a| a.name.clone()).unwrap_or_else(|| acc.clone());
             self.log_proxy(&format!("[broadcast] {bid} {label}: terkirim, balasan belum terdeteksi"));
@@ -3917,12 +4402,21 @@ impl App {
         for (bid, acc, status, detail) in progress_events {
             let label = self.store.accounts.iter().find(|a| a.id == acc).map(|a| a.name.clone()).unwrap_or_else(|| acc.clone());
             self.log_proxy(&format!("[broadcast] {bid} {label}: {status} ({detail})"));
+            self.log_global("warn", "broadcast", &bid, &acc, &status, &detail);
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": acc, "status": status, "detail": detail
             }));
         }
         for (bid, acc) in skipped_invalid {
             self.log_proxy(&format!("[broadcast] {bid} {acc}: skipped (akun tidak ditemukan)"));
+            self.log_global(
+                "warn",
+                "broadcast",
+                &bid,
+                &acc,
+                "skipped",
+                "akun tidak ditemukan",
+            );
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": acc, "status": "skipped", "detail": "Akun tidak ditemukan"
             }));
@@ -3948,6 +4442,19 @@ impl App {
             self.log_proxy(&format!(
                 "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"
             ));
+            let log_start = self.global_log.entries.len();
+            record_broadcast_done_log(
+                &mut self.global_log,
+                now_unix(),
+                &bid,
+                sent,
+                skipped,
+                failed,
+                total,
+            );
+            self.copy_global_log_from(log_start);
+            self.global_log_dirty = true;
+            self.flush_global_log(false);
             self.emit_ui_event("broadcast_done", &serde_json::json!({
                 "broadcastId": bid,
                 "sent": sent,
@@ -4594,6 +5101,11 @@ impl App {
             Some("broadcast_send") => self.handle_broadcast_send(&msg),
             Some("broadcast_progress") => self.handle_broadcast_progress(&msg),
             Some("broadcast_reply") => self.handle_broadcast_reply(&msg),
+            Some("broadcast_log") => self.handle_broadcast_log(&msg),
+            Some("get_global_log") => {
+                // Dashboard meminta snapshot saat halaman Grup Chat dibuka.
+                self.push_global_log_now();
+            }
             Some("settings_diag") => {
                 // Diagnostik non-invasif: hanya judul section yang diizinkan,
                 // tanpa nilai token/rahasia apa pun.
@@ -4806,6 +5318,10 @@ fn main() {
         proxy_pubkey,
         proxy_password: saved_proxy_password,
         proxy_log: Vec::new(),
+        global_log: GlobalLog::new(GlobalLog::DEFAULT_CAPACITY),
+        global_log_dirty: false,
+        global_log_flush_scheduled: false,
+        global_log_last_push: None,
         scan_tick: 0,
         last_periodic: std::time::Instant::now(),
         active_broadcast: None,
@@ -4849,6 +5365,10 @@ fn main() {
                 app.log_proxy(&line);
                 app.refresh_update();
                 app.push_state();
+            }
+            Event::UserEvent(UserEvent::FlushGlobalLog) => {
+                app.global_log_flush_scheduled = false;
+                app.flush_global_log(false);
             }
             Event::UserEvent(UserEvent::UpdateCheck(res)) => {
                 app.handle_update_check(res);
@@ -6049,5 +6569,129 @@ mod view_mode_tests {
             dashboard.contains("s.mode === 'group_chat'"),
             "dashboard harus punya mode group_chat"
         );
+    }
+}
+
+#[cfg(test)]
+mod global_log_tests {
+    use super::*;
+
+    #[test]
+    fn ring_buffer_keeps_last_300_entries_with_camel_case_contract() {
+        let mut log = GlobalLog::new(GlobalLog::DEFAULT_CAPACITY);
+        for i in 0..305 {
+            log.record(
+                1_700_000_000 + i,
+                if i == 304 { "error" } else { "info" },
+                "broadcast",
+                "bc-1",
+                "acc1",
+                "Akun 1",
+                "queued",
+                &format!("antre ke-{i}"),
+            );
+        }
+        assert_eq!(log.entries.len(), 300);
+        // Entri tertua yang tersisa adalah nomor 5, terbaru nomor 304.
+        assert!(log.entries.front().unwrap().message.contains("ke-5"));
+        assert!(log.entries.back().unwrap().message.contains("ke-304"));
+        let snap = log.snapshot_json();
+        let entries = snap["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 300);
+        let last = &entries[299];
+        for key in [
+            "ts",
+            "time",
+            "level",
+            "scope",
+            "broadcastId",
+            "accountId",
+            "accountName",
+            "stage",
+            "message",
+        ] {
+            assert!(last.get(key).is_some(), "field {key} hilang: {last}");
+        }
+        assert_eq!(last["broadcastId"], "bc-1");
+        assert_eq!(last["accountId"], "acc1");
+        assert_eq!(last["accountName"], "Akun 1");
+        assert_eq!(last["level"], "error");
+        assert_eq!(last["time"], fmt_time_wib(1_700_000_304));
+        assert_eq!(fmt_time_wib(0), "07:00:00");
+    }
+
+    #[test]
+    fn entries_never_carry_message_text_and_unknown_levels_fall_back_to_info() {
+        let mut log = GlobalLog::new(10);
+        log.record(0, "verbose", "broadcast", "b", "a", "A", "typing", "mengetik pesan (12 karakter)");
+        let entry = log.entries.front().unwrap();
+        assert_eq!(entry.level, "info");
+        assert_eq!(entry.scope, "broadcast");
+        assert!(!entry.message.contains("Halo"));
+        assert!(GlobalLog::format_line(entry).contains("[broadcast] [typing] b A: mengetik"));
+    }
+
+    #[test]
+    fn global_log_ipc_contract_is_wired_in_main_rs() {
+        let src = include_str!("main.rs");
+        assert!(src.contains(r#"Some("get_global_log")"#), "handler get_global_log hilang");
+        assert!(src.contains(r#"self.push_global_log_now()"#), "reply snapshot hilang");
+        let snap = GlobalLog::new(GlobalLog::DEFAULT_CAPACITY).snapshot_json();
+        let script = ui_event_script("global_log", &snap);
+        assert!(script.contains("window.onGlobalLog"), "{script}");
+        assert!(script.contains("CustomEvent('global_log'"), "{script}");
+        assert!(script.contains("\"entries\""), "{script}");
+    }
+
+    #[test]
+    fn broadcast_log_records_start_antre_and_done() {
+        let mut log = GlobalLog::new(300);
+        let accounts = vec![
+            ("acc1".to_string(), "Akun 1".to_string(), "WhatsApp Connected".to_string()),
+            ("acc2".to_string(), "Akun 2".to_string(), "WhatsApp belum dicek".to_string()),
+        ];
+        record_broadcast_send_log(&mut log, 1_700_000_000, "bc-9", 2, &accounts);
+        record_broadcast_done_log(&mut log, 1_700_000_010, "bc-9", 1, 1, 0, 2);
+        let stages: Vec<&str> = log.entries.iter().map(|e| e.stage.as_str()).collect();
+        assert_eq!(stages, vec!["start", "queued", "queued", "done"]);
+        assert!(log.entries[0].message.contains("mulai bc-9: 2 akun"));
+        assert!(log.entries[1].message.contains("antre (WhatsApp Connected)"));
+        assert_eq!(log.entries[1].account_name, "Akun 1");
+        assert_eq!(log.entries[2].account_name, "Akun 2");
+        assert!(log.entries[3].message.contains("1 terkirim, 1 dilewati, 0 gagal (total 2)"));
+    }
+
+    #[test]
+    fn broadcast_js_emits_stage_logs_without_message_text() {
+        let block = extract_between(DETECTION_JS, "// __BROADCAST_START__", "// __BROADCAST_END__");
+        for stage in [
+            "broadcast_log",
+            "page_check",
+            "composer_wait",
+            "composer_found",
+            "composer_missing",
+            "typing",
+            "send_wait",
+            "send_inactive",
+            "send_clicked",
+            "sent",
+            "waiting_reply",
+            "reply_detected",
+            "reply_timeout",
+            "js_error",
+        ] {
+            assert!(block.contains(stage), "stage {stage} belum dilog di DETECTION_JS");
+        }
+        assert!(
+            block.contains("String(text || \"\").length"),
+            "log hanya boleh memuat panjang pesan, bukan isinya"
+        );
+        assert!(!block.contains("message: String(text"), "teks pesan tidak boleh masuk log");
+    }
+
+    fn extract_between<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
+        let from = src.find(start).expect("awal blok tidak ditemukan") + start.len();
+        let to = from + src[from..].find(end).expect("akhir blok tidak ditemukan");
+        &src[from..to]
     }
 }
