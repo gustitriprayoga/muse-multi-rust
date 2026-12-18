@@ -238,15 +238,6 @@
   .global-log-row.level-error .gl-msg{color:var(--red-ink)}
   .global-log-row.level-warn .gl-msg{color:var(--amber-ink)}
 
-  /* broadcast */
-  .broadcast-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px}
-  .broadcast-compose textarea{
-    width:100%;min-height:92px;resize:vertical;padding:12px 14px;border:1px solid var(--border);border-radius:12px;
-    background:var(--panel);color:var(--text);font-size:13px;line-height:1.55;outline:none;
-  }
-  .broadcast-compose textarea::placeholder{color:var(--faint)}
-  .broadcast-compose textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,128,247,.15)}
-  .broadcast-accounts{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px}
   .chk{
     display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:10px;border:1px solid var(--border);
     background:var(--panel);font-size:11.5px;font-weight:600;color:var(--text);cursor:pointer;user-select:none;
@@ -256,16 +247,12 @@
   .chk .chk-dot{width:8px;height:8px;border-radius:50%;flex:none}
   .chk-all{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;user-select:none}
   .chk-all input{accent-color:#1D4ED8;width:14px;height:14px}
-  .broadcast-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
   .hint-small{font-size:11px;color:var(--muted);margin-top:8px;min-height:14px;line-height:1.5}
   .hint-small.is-ok{color:var(--green-ink);font-weight:700}
   .hint-small.is-error{color:var(--red-ink);font-weight:700}
   .btn-ghost-ok:disabled,.btn-ghost-danger:disabled{opacity:.6;cursor:default}
   .ap-actions .btn-ghost-ok:focus-visible,.ap-actions .btn-ghost-danger:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
-  .broadcast-side{border-left:1px solid var(--border-separator);padding-left:18px;min-width:0}
   .side-title{font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
-  .progress-list,.reply-list{display:flex;flex-direction:column;gap:6px;max-height:150px;overflow-y:auto}
-  .prog-row{display:flex;align-items:center;gap:8px;font-size:11.5px;padding:7px 9px;border-radius:10px;background:var(--bg-fill-secondary);border:1px solid var(--border-separator)}
   .prog-name{font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
   .prog-detail{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px}
   .st-chip{font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
@@ -275,16 +262,16 @@
   .st-chip.queued{background:#E0F2FE;color:#0369A1;border-color:#7DD3FC}
 
   /* proxy card */
-  #proxyCard{background:var(--panel)}
+  #proxyCard{background:var(--panel);padding:12px 20px}
   .proxy-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-  #proxyState{font-size:26px;font-weight:800;letter-spacing:.01em;margin-top:4px}
+  #proxyState{font-size:22px;font-weight:800;letter-spacing:.01em;margin-top:2px}
   .proxy-head .pxactions{margin-top:0}
   .pxactions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
   .pxactions button{padding:10px 16px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:12.5px;font-weight:800;cursor:pointer;transition:filter .12s ease,transform .12s ease,border-color .12s ease}
   .pxactions button:hover{filter:brightness(.97);transform:translateY(-1px)}
   .pxactions button.save{background:#047857;border-color:#047857;color:#fff;box-shadow:0 8px 18px rgba(4,120,87,.22)}
-  details.pxdetails{margin-top:12px;border-top:1px solid var(--border-soft);padding-top:12px}
-  details.pxdetails summary{font-size:12.5px;font-weight:800;cursor:pointer;color:var(--muted);list-style:none;display:flex;align-items:center;gap:8px;user-select:none}
+  details.pxdetails{margin-top:6px;border-top:1px solid var(--border-soft);padding-top:6px}
+  details.pxdetails summary{font-size:12px;font-weight:800;cursor:pointer;color:var(--muted);list-style:none;display:flex;align-items:center;gap:8px;user-select:none}
   details.pxdetails summary::-webkit-details-marker{display:none}
   details.pxdetails summary::before{content:"▸";color:var(--blue-ink);font-size:12px;transition:transform .15s ease}
   details.pxdetails[open] summary::before{transform:rotate(90deg)}
@@ -293,7 +280,7 @@
   .pxform input{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12.5px;outline:none;width:100%;transition:border-color .15s ease,box-shadow .15s ease}
   .pxform input::placeholder{color:var(--faint)}
   .pxform input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,128,247,.15)}
-  #proxyMsg{font-size:11.5px;color:var(--muted);margin-top:10px;min-height:14px}
+  #proxyMsg{display:none}
   .log-wrap{margin-top:12px;border-radius:12px;border:1px solid var(--border);background:#F8FAFC;overflow:hidden}
   .log-head{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border-soft);background:#F1F5F9}
   .log-head i{width:8px;height:8px;border-radius:50%;display:block}
@@ -367,21 +354,34 @@
   .proxy-line .pip{color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .proxy-line button{padding:5px 10px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:10.5px;font-weight:800;cursor:pointer;flex:none}
   .proxy-line button:hover{border-color:var(--green-ink);color:var(--green-ink);background:#ECFDF5}
-  .proxy-accounts-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px}
-  .proxy-accounts{display:flex;flex-direction:column;gap:6px;margin-top:8px}
-  .proxy-acc{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border-separator);border-radius:10px;background:var(--bg-fill-secondary);font-size:11.5px}
-  .proxy-acc .pdot{width:8px;height:8px;border-radius:50%;flex:none;background:#94A3B8}
+  .proxy-accounts-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .proxy-accounts{display:flex;flex-direction:column;gap:4px;margin-top:0;max-height:200px;overflow-y:auto;padding-right:2px;scrollbar-width:thin}
+  .proxy-acc{
+    display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:2px 8px;align-items:center;
+    padding:6px 9px;border:1px solid var(--border-separator);border-radius:9px;background:var(--bg-fill-secondary);font-size:11px;min-width:0;
+  }
+  .proxy-acc .pdot{width:8px;height:8px;border-radius:50%;flex:none;background:#94A3B8;grid-column:1;grid-row:1}
   .proxy-acc .pdot.ok{background:var(--green)}
   .proxy-acc .pdot.bad{background:var(--red)}
   .proxy-acc .pdot.busy{background:var(--orange);animation:blink 1s ease-in-out infinite}
-  .proxy-acc-name{font-weight:700;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
-  .proxy-acc-state{font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid var(--border-separator);background:var(--panel);color:var(--muted);white-space:nowrap}
+  .proxy-acc-name{grid-column:2;grid-row:1;font-weight:700;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .proxy-acc-state{grid-column:3;grid-row:1;font-size:9.5px;font-weight:800;padding:2px 7px;border-radius:999px;border:1px solid var(--border-separator);background:var(--panel);color:var(--muted);white-space:nowrap}
   .proxy-acc-state.ok{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
   .proxy-acc-state.bad{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
   .proxy-acc-state.busy{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
-  .proxy-acc-ip{margin-left:auto;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .proxy-acc-ip{grid-column:2/4;grid-row:2;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
   .proxy-local-note{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.55}
   .proxy-local-note b{color:var(--text)}
+  #proxyAccountsPanel{margin-top:6px;border-top:1px solid var(--border-soft);padding-top:5px}
+  #proxyAccountsPanel > summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0;font-size:12px;font-weight:800;color:var(--text)}
+  #proxyAccountsPanel > summary::before{content:none}
+  .proxy-panel-summary{display:flex;align-items:center;gap:7px;min-width:0}
+  .proxy-panel-summary .tag-muted{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+  .proxy-chevron{font-size:11px;color:var(--muted);transition:transform .15s ease;flex:none}
+  #proxyAccountsPanel[open] .proxy-chevron{transform:rotate(180deg)}
+  .proxy-panel-actions{display:flex;justify-content:flex-end;margin:8px 0 6px}
+  #proxyAccountsPanel .log-wrap{margin-top:10px}
+  #proxyAccountsPanel .proxy-local-note:first-of-type{margin-top:8px}
 
   .acc-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px 14px;margin-top:12px;padding-top:11px;border-top:1px solid var(--border-separator);font-size:11.5px}
   .acc-stats .k{color:var(--muted)}
@@ -416,8 +416,6 @@
     .bento-card{grid-column:span 6}
     .b3{grid-column:span 3}
     .b5,.b7{grid-column:span 6}
-    .broadcast-grid{grid-template-columns:1fr}
-    .broadcast-side{border-left:none;border-top:1px solid var(--border-separator);padding-left:0;padding-top:14px}
   }
   @media (max-width:760px){
     body{padding:20px 16px 28px}
@@ -541,7 +539,7 @@
         <div>
           <div class="label" style="font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Status Proxy (SSH SOCKS5)</div>
           <div class="value" id="proxyState">–</div>
-          <div class="note" id="proxyNote" style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.55">–</div>
+          <div class="note" id="proxyNote" style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.5">–</div>
         </div>
         <div class="pxactions">
           <button id="proxyBtn">Proxy: ...</button>
@@ -560,19 +558,24 @@
         <div class="proxy-local-note"><b>Lokal saja:</b> konfigurasi proxy (host, port, user, password) hanya disimpan di perangkat ini pada <code>accounts.json</code> lokal. Tidak dikirim ke GitHub/server dan tidak ditampilkan di log atau UI.</div>
       </details>
       <div id="proxyMsg"></div>
-      <div class="proxy-accounts-head">
-        <div class="side-title" style="margin-bottom:0">Koneksi proxy per akun</div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="tag-muted" id="proxySummary">–</span>
+      <details class="pxdetails" id="proxyAccountsPanel">
+        <summary>
+          <span>Koneksi proxy per akun</span>
+          <span class="proxy-panel-summary">
+            <span class="tag-muted" id="proxySummary">–</span>
+            <span class="proxy-chevron" aria-hidden="true">&#9662;</span>
+          </span>
+        </summary>
+        <div class="proxy-panel-actions">
           <button type="button" class="mini-btn" id="proxyPanelCheckBtn">&#8635; Cek ulang proxy</button>
         </div>
-      </div>
-      <div id="proxyAccounts" class="proxy-accounts"><div class="empty-state">Belum ada akun.</div></div>
-      <div class="proxy-local-note">Log di bawah mencatat nama akun dan IP keluar saat pengecekan proxy, jadi mudah dicek akun mana yang sudah terhubung dengan benar.</div>
-      <div class="log-wrap">
-        <div class="log-head"><i></i><i></i><i></i><span>proxy log</span></div>
-        <div id="proxyLog"></div>
-      </div>
+        <div id="proxyAccounts" class="proxy-accounts"><div class="empty-state">Belum ada akun.</div></div>
+        <div class="proxy-local-note">Log di bawah mencatat nama akun dan IP keluar saat pengecekan proxy, jadi mudah dicek akun mana yang sudah terhubung dengan benar.</div>
+        <div class="log-wrap">
+          <div class="log-head"><i></i><i></i><i></i><span>proxy log</span></div>
+          <div id="proxyLog"></div>
+        </div>
+      </details>
     </section>
   </div>
 
@@ -1198,8 +1201,14 @@
     var sum = document.getElementById('proxySummary');
     if (sum) {
       sum.textContent = list.length
-        ? okCount + '/' + list.length + ' akun terhubung via proxy' + (failed ? ' \u2022 ' + failed + ' gagal' : '')
+        ? okCount + '/' + list.length + ' terhubung' + (failed ? ' \u2022 ' + failed + ' gagal' : '')
         : '0 akun';
+    }
+    if (!window.__proxyPanelState) window.__proxyPanelState = { autoDone: false };
+    var panel = document.getElementById('proxyAccountsPanel');
+    if (panel && list.length && !window.__proxyPanelState.autoDone) {
+      window.__proxyPanelState.autoDone = true;
+      if (failed > 0) panel.open = true;
     }
   }
 
