@@ -191,6 +191,53 @@
   .chat-composer .btn-primary{flex:none;min-width:154px;min-height:44px}
   #broadcastMsg{margin-top:8px;min-height:16px}
 
+  /* log global grup chat */
+  .global-log-card{padding:0;overflow:hidden}
+  .global-log-toggle{
+    width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:15px 18px;border:0;background:var(--panel);color:var(--text);font-family:inherit;text-align:left;cursor:pointer;
+  }
+  .global-log-toggle:hover{background:var(--bg2)}
+  .global-log-toggle:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+  .global-log-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+  .global-log-title strong{font-size:14px;font-weight:800}
+  .global-log-chevron{font-size:16px;color:var(--muted);transition:transform .15s ease;flex:none}
+  .global-log-toggle[aria-expanded="true"] .global-log-chevron{transform:rotate(180deg)}
+  .global-log-body{padding:0 18px 14px;border-top:1px solid var(--border-soft)}
+  .global-log-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0}
+  .global-log-filter{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:800;color:var(--muted)}
+  .global-log-filter select{
+    padding:6px 9px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);
+    font-family:inherit;font-size:11px;font-weight:600;max-width:190px;
+  }
+  .global-log-check{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:700;color:var(--muted);cursor:pointer;user-select:none}
+  .global-log-check input{accent-color:#1D4ED8;width:14px;height:14px}
+  .global-log-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+  .global-log-list{
+    max-height:220px;overflow-y:auto;border:1px solid var(--border-separator);border-radius:10px;
+    background:#F8FAFC;font-family:Consolas,"Courier New",monospace;scrollbar-width:thin;
+  }
+  .global-log-list:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+  .global-log-list .empty-state{margin:10px;font-family:"Segoe UI",system-ui,sans-serif;background:transparent;border:0;padding:6px}
+  .global-log-row{
+    display:grid;grid-template-columns:74px 56px minmax(82px,124px) minmax(100px,150px) minmax(0,1fr);
+    gap:8px;align-items:start;padding:6px 9px;border-bottom:1px solid var(--border-soft);
+    font-size:10.5px;line-height:1.45;color:var(--text);
+  }
+  .global-log-row:last-child{border-bottom:0}
+  .global-log-row.is-hidden{display:none}
+  .gl-time{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .gl-level{display:inline-flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:800;letter-spacing:.05em;padding:2px 6px;border-radius:999px;border:1px solid transparent;white-space:nowrap;text-transform:uppercase}
+  .gl-level.info{background:#E0F2FE;color:#0369A1;border-color:#BAE6FD}
+  .gl-level.ok{background:#D1FAE5;color:#047857;border-color:#A7F3D0}
+  .gl-level.warn{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
+  .gl-level.error{background:#FEE2E2;color:#B91C1C;border-color:#FCA5A5}
+  .gl-account{color:var(--text);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gl-stage{color:var(--indigo-ink);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gl-msg{color:var(--muted);white-space:pre-wrap;word-break:break-word;min-width:0}
+  .global-log-row.level-error .gl-msg{color:var(--red-ink)}
+  .global-log-row.level-warn .gl-msg{color:var(--amber-ink)}
+
   /* broadcast */
   .broadcast-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px}
   .broadcast-compose textarea{
@@ -357,6 +404,9 @@
   .toggle input:checked ~ .toggle-label b{background:#D1FAE5;color:#047857}
 
   @media (max-width:980px){
+    .global-log-row{grid-template-columns:70px 52px minmax(0,1fr)}
+    .gl-stage{grid-column:1/3}
+    .gl-msg{grid-column:3}
     .chat-layout{grid-template-columns:1fr;min-height:0}
     .chat-targets{border-right:none;border-bottom:1px solid var(--border-separator)}
     .chat-accounts{flex-direction:row;flex-wrap:wrap;max-height:none;overflow:visible}
@@ -380,6 +430,12 @@
   @media (max-width:560px){
     .chat-composer{flex-direction:column;align-items:stretch}
     .chat-composer .btn-primary{width:100%}
+    .global-log-toolbar{align-items:flex-start}
+    .global-log-actions{margin-left:0;width:100%}
+    .global-log-actions .mini-btn{flex:1;justify-content:center}
+    .global-log-row{grid-template-columns:64px 52px minmax(0,1fr);gap:6px;padding:7px}
+    .gl-stage{grid-column:1/-1;white-space:normal}
+    .gl-msg{grid-column:1/-1}
     .bento{grid-template-columns:1fr}
     .bento-card,.b3{grid-column:auto}
     .toolbar-hint{display:none}
@@ -577,6 +633,34 @@
           <button type="submit" id="broadcastSendBtn" class="btn-primary">Kirim ke semua akun</button>
         </form>
       </section>
+    </div>
+  </section>
+
+  <section class="bento-card global-log-card" id="globalLogCard">
+    <button type="button" class="global-log-toggle" id="globalLogToggle" aria-expanded="false" aria-controls="globalLogBody">
+      <span class="global-log-title">
+        <span class="eyebrow-sm">Diagnostik</span>
+        <strong>Log Global</strong>
+        <span class="tag-muted" id="globalLogCount">0 entri</span>
+      </span>
+      <span class="global-log-chevron" aria-hidden="true">&#9662;</span>
+    </button>
+    <div class="global-log-body" id="globalLogBody" hidden>
+      <div class="global-log-toolbar">
+        <label class="global-log-filter" for="globalLogAccount">Akun
+          <select id="globalLogAccount"><option value="">Semua akun</option></select>
+        </label>
+        <label class="global-log-check"><input type="checkbox" id="globalLogProblems"> <span>Hanya masalah (warn/error)</span></label>
+        <div class="global-log-actions">
+          <button type="button" class="mini-btn" id="globalLogRefreshBtn">&#8635; Muat ulang</button>
+          <button type="button" class="mini-btn" id="globalLogCopyBtn">Salin log</button>
+          <button type="button" class="mini-btn" id="globalLogClearBtn">Hapus tampilan</button>
+        </div>
+      </div>
+      <div class="global-log-list" id="globalLogList" role="log" aria-live="polite" aria-label="Log global grup chat" tabindex="0">
+        <div class="empty-state">Belum ada log.</div>
+      </div>
+      <div class="hint-small" id="globalLogMsg" role="status" aria-live="polite"></div>
     </div>
   </section>
 </div>
@@ -1119,6 +1203,150 @@
     }
   }
 
+  /* Log global grup chat */
+  if (!window.__globalLog) {
+    window.__globalLog = { entries: [], filterAccount: '', onlyProblems: false, autoOpened: false, userToggled: false };
+  }
+  function globalLogState() { return window.__globalLog; }
+  function globalLogLevel(v) {
+    var s = String(v == null ? '' : v).toLowerCase();
+    if (s === 'warn' || s === 'warning') return 'warn';
+    if (s === 'error' || s === 'err' || s === 'failed' || s === 'fail') return 'error';
+    if (s === 'ok' || s === 'success' || s === 'done') return 'ok';
+    return 'info';
+  }
+  function globalLogTime(e) {
+    if (e && typeof e.time === 'string' && e.time.trim()) return e.time.trim();
+    var ts = Number(e && (e.ts != null ? e.ts : (e.timestamp != null ? e.timestamp : e.at)));
+    if (!ts || isNaN(ts)) return '\u2013';
+    if (ts < 1e12) ts *= 1000;
+    try {
+      return new Intl.DateTimeFormat('id-ID', {
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false, timeZone: 'Asia/Jakarta'
+      }).format(new Date(ts)).replace(/\./g, ':') + ' WIB';
+    } catch (err) {
+      try { return new Date(ts).toLocaleTimeString('id-ID', { hour12: false }) + ' WIB'; }
+      catch (e2) { return '\u2013'; }
+    }
+  }
+  function normalizeGlobalLog(payload) {
+    var list = [];
+    if (Array.isArray(payload)) list = payload;
+    else if (payload && Array.isArray(payload.entries)) list = payload.entries;
+    else if (payload && Array.isArray(payload.items)) list = payload.items;
+    else if (payload && Array.isArray(payload.logs)) list = payload.logs;
+    return list.map(function (raw) {
+      var e = raw && typeof raw === 'object' ? raw : {};
+      var aid = e.accountId != null ? String(e.accountId) : (e.account_id != null ? String(e.account_id) : '');
+      var aname = e.accountName || e.account_name || e.account || e.name || '';
+      if (!aname) aname = aid || 'Sistem';
+      return {
+        ts: Number(e.ts != null ? e.ts : (e.timestamp != null ? e.timestamp : e.at)) || 0,
+        time: globalLogTime(e),
+        level: globalLogLevel(e.level != null ? e.level : (e.severity != null ? e.severity : e.status)),
+        scope: String(e.scope || e.area || e.kind || 'system'),
+        broadcastId: String(e.broadcastId || e.broadcast_id || ''),
+        accountId: aid,
+        accountName: String(aname),
+        stage: String(e.stage || e.phase || e.step || ''),
+        message: String(e.message || e.msg || e.detail || '')
+      };
+    });
+  }
+  function globalLogAtBottom(el) {
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  }
+  function globalLogVisible() {
+    var st = globalLogState();
+    return st.entries.filter(function (e) {
+      if (st.filterAccount && String(e.accountId) !== String(st.filterAccount)) return false;
+      if (st.onlyProblems && e.level !== 'warn' && e.level !== 'error') return false;
+      return true;
+    });
+  }
+  function populateGlobalLogAccounts() {
+    var sel = document.getElementById('globalLogAccount');
+    if (!sel) return;
+    var st = globalLogState();
+    var seen = {};
+    var opts = '<option value="">Semua akun</option>';
+    var accounts = (window.__lastState && window.__lastState.accounts) || [];
+    accounts.forEach(function (a) {
+      if (!a || !a.id || seen[String(a.id)]) return;
+      seen[String(a.id)] = true;
+      opts += '<option value="' + esc(a.id) + '">' + esc(a.name || a.email || a.id) + '</option>';
+    });
+    st.entries.forEach(function (e) {
+      if (!e.accountId || seen[e.accountId]) return;
+      seen[e.accountId] = true;
+      opts += '<option value="' + esc(e.accountId) + '">' + esc(e.accountName || e.accountId) + '</option>';
+    });
+    sel.innerHTML = opts;
+    if (st.filterAccount && !seen[st.filterAccount]) st.filterAccount = '';
+    sel.value = st.filterAccount;
+  }
+  function renderGlobalLog() {
+    var listEl = document.getElementById('globalLogList');
+    if (!listEl) return;
+    var st = globalLogState();
+    var visible = globalLogVisible();
+    var countEl = document.getElementById('globalLogCount');
+    if (countEl) {
+      countEl.textContent = st.entries.length
+        ? (visible.length === st.entries.length ? st.entries.length + ' entri' : visible.length + ' / ' + st.entries.length + ' entri')
+        : '0 entri';
+    }
+    if (!visible.length) {
+      listEl.innerHTML = '<div class="empty-state">' + (st.entries.length ? 'Tidak ada log yang cocok dengan filter.' : 'Belum ada log.') + '</div>';
+      return;
+    }
+    var stick = globalLogAtBottom(listEl);
+    listEl.innerHTML = visible.map(function (e) {
+      var stageTitle = e.scope + (e.stage ? ' \u00b7 ' + e.stage : '');
+      return '<div class="global-log-row level-' + esc(e.level) + '">' +
+        '<span class="gl-time">' + esc(e.time) + '</span>' +
+        '<span class="gl-level ' + esc(e.level) + '">' + esc(e.level) + '</span>' +
+        '<span class="gl-account" title="' + esc(e.accountId || e.accountName) + '">' + esc(e.accountName) + '</span>' +
+        '<span class="gl-stage" title="' + esc(stageTitle) + '">' + esc(e.stage || e.scope) + '</span>' +
+        '<span class="gl-msg">' + esc(e.message) + '</span>' +
+        '</div>';
+    }).join('');
+    if (stick) listEl.scrollTop = listEl.scrollHeight;
+  }
+  function setGlobalLogOpen(open) {
+    var btn = document.getElementById('globalLogToggle');
+    var body = document.getElementById('globalLogBody');
+    if (!btn || !body) return;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    body.hidden = !open;
+    if (open) renderGlobalLog();
+  }
+  function maybeAutoOpenGlobalLog(entries) {
+    var st = globalLogState();
+    if (st.userToggled || st.autoOpened) return;
+    var btn = document.getElementById('globalLogToggle');
+    if (btn && btn.getAttribute('aria-expanded') === 'true') return;
+    var stuck = entries.some(function (e) {
+      if (e.level === 'warn' || e.level === 'error') return true;
+      return /antre|queue|menunggu|wait|timeout|tertahan|stuck/i.test(e.stage || '');
+    });
+    if (!stuck) return;
+    st.autoOpened = true;
+    setGlobalLogOpen(true);
+  }
+  window.onGlobalLog = function (payload) {
+    var st = globalLogState();
+    st.entries = normalizeGlobalLog(payload);
+    populateGlobalLogAccounts();
+    renderGlobalLog();
+    maybeAutoOpenGlobalLog(st.entries);
+  };
+  window.onGlobalLogResult = window.onGlobalLog;
+  window.addEventListener('global_log', function (ev) {
+    if (ev && ev.detail) window.onGlobalLog(ev.detail);
+  });
+
   window.render = function (s) {
     window.__lastState = s;
     var accounts = s.accounts || [];
@@ -1126,11 +1354,14 @@
     var needLogin = accounts.filter(function (a) { return a.status === 'perlu_login'; }).length;
     var unknown = accounts.length - loggedIn - needLogin;
     var isGroupChat = s.mode === 'group_chat';
+    var openedGroupChat = isGroupChat && !window.__groupChatActive;
+    window.__groupChatActive = isGroupChat;
     var dashView = document.getElementById('dashboardView');
     var groupView = document.getElementById('groupChatView');
     if (dashView) dashView.hidden = isGroupChat;
     if (groupView) groupView.hidden = !isGroupChat;
     if (document.body && document.body.classList) document.body.classList.toggle('group-chat-mode', isGroupChat);
+    if (openedGroupChat) send({ type: 'get_global_log' });
     var gcSub = document.getElementById('groupChatSub');
     if (gcSub) gcSub.textContent = accounts.length + ' akun terdaftar \u2022 ' + loggedIn +
       ' sudah login. Pesan dikirim satu per satu ke chat tiap akun, balasannya tampil di percakapan.';
@@ -1529,6 +1760,79 @@
   };
   var gcBack = document.getElementById('groupChatBackBtn');
   if (gcBack) gcBack.onclick = function () { send({ type: 'dashboard' }); };
+
+  function globalLogSetMsg(text, kind) {
+    var m = document.getElementById('globalLogMsg');
+    if (!m) return;
+    m.textContent = text || '';
+    m.className = 'hint-small' + (kind === 'error' ? ' is-error' : (kind === 'ok' ? ' is-ok' : ''));
+  }
+  function globalLogFallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'readonly');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      ta.select();
+      ok = document.execCommand && document.execCommand('copy');
+    } catch (e) { ok = false; }
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+    return !!ok;
+  }
+  function globalLogCopy(text) {
+    if (!text) { globalLogSetMsg('Tidak ada log untuk disalin.', 'error'); return; }
+    var fallback = function () {
+      var ok = globalLogFallbackCopy(text);
+      globalLogSetMsg(ok ? 'Log disalin ke clipboard.' : 'Gagal menyalin log. Pilih teks di daftar lalu salin manual.', ok ? 'ok' : 'error');
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          globalLogSetMsg('Log disalin ke clipboard.', 'ok');
+        }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  var glToggle = document.getElementById('globalLogToggle');
+  if (glToggle) glToggle.onclick = function () {
+    globalLogState().userToggled = true;
+    setGlobalLogOpen(glToggle.getAttribute('aria-expanded') !== 'true');
+  };
+  var glAccount = document.getElementById('globalLogAccount');
+  if (glAccount) glAccount.onchange = function () {
+    globalLogState().filterAccount = glAccount.value;
+    renderGlobalLog();
+  };
+  var glProblems = document.getElementById('globalLogProblems');
+  if (glProblems) glProblems.onchange = function () {
+    globalLogState().onlyProblems = !!glProblems.checked;
+    renderGlobalLog();
+  };
+  var glRefresh = document.getElementById('globalLogRefreshBtn');
+  if (glRefresh) glRefresh.onclick = function () {
+    globalLogSetMsg('Memuat log global\u2026', '');
+    send({ type: 'get_global_log' });
+  };
+  var glCopy = document.getElementById('globalLogCopyBtn');
+  if (glCopy) glCopy.onclick = function () {
+    globalLogCopy(globalLogVisible().map(function (e) {
+      return e.time + ' [' + e.level.toUpperCase() + '] ' +
+        (e.accountName || '\u2013') + ' | ' + (e.stage || e.scope) + ' | ' + e.message;
+    }).join('\n'));
+  };
+  var glClear = document.getElementById('globalLogClearBtn');
+  if (glClear) glClear.onclick = function () {
+    globalLogState().entries = [];
+    populateGlobalLogAccounts();
+    renderGlobalLog();
+    globalLogSetMsg('Tampilan log dibersihkan. Log baru tetap akan masuk.', 'ok');
+  };
 
   send({ type: 'ready' });
   send({ type: 'get_pending_approvals' });
