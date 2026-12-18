@@ -3214,7 +3214,10 @@ impl BroadcastJob {
 
 /// Opsi relay dari UI. Default mati; batas putaran 1-3, default 2.
 fn parse_relay_options(msg: &serde_json::Value) -> (bool, u32) {
-    let relay = msg["relay"].as_bool().unwrap_or(false);
+    let relay = msg["relayEnabled"]
+        .as_bool()
+        .or_else(|| msg["relay"].as_bool())
+        .unwrap_or(false);
     let hops = msg["maxHops"].as_u64().unwrap_or(2).clamp(1, 3) as u32;
     (relay, hops)
 }
@@ -4195,15 +4198,6 @@ impl App {
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
                 "broadcastId": bid, "accountId": id, "status": "queued", "detail": wa
             }));
-            if relay && hop > 0 {
-                if let Some(prompt) = texts.get(id) {
-                    // Tampilkan sebagai pesan relay di thread Grup Chat.
-                    self.emit_ui_event("broadcast_relay", &serde_json::json!({
-                        "broadcastId": bid, "accountId": id, "hop": hop,
-                        "maxHops": max_hops, "text": prompt
-                    }));
-                }
-            }
         }
         self.flush_global_log(false);
         self.broadcast_tick();
@@ -4333,6 +4327,9 @@ impl App {
         if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
             label = acc_data.name.clone();
         }
+        let mut relayed = false;
+        let mut hop = 0u32;
+        let mut max_hops = 0u32;
         if let Some(job) = self.active_broadcast.as_mut() {
             if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
                 job.current = None;
@@ -4340,12 +4337,16 @@ impl App {
                 if !text.trim().is_empty() {
                     job.replies.insert(acc.clone(), text.clone());
                 }
+                relayed = job.relay && job.hop > 0;
+                hop = job.hop;
+                max_hops = job.max_hops;
                 matched = true;
             }
         }
         if matched {
             self.emit_ui_event("broadcast_reply", &serde_json::json!({
-                "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text
+                "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text,
+                "relayed": relayed, "turn": hop, "maxHops": max_hops
             }));
             self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
             self.log_global(
@@ -4416,7 +4417,15 @@ impl App {
             "relay": true,
             "hop": job.hop,
             "maxHops": job.max_hops,
+            "relayNext": false,
             "stopped": true
+        }));
+        self.emit_ui_event("relay_done", &serde_json::json!({
+            "broadcastId": job.id,
+            "turn": job.hop,
+            "maxHops": job.max_hops,
+            "stopped": true,
+            "detail": "dihentikan user"
         }));
         self.show_current();
     }
@@ -4621,40 +4630,73 @@ impl App {
             self.copy_global_log_from(log_start);
             self.global_log_dirty = true;
             self.flush_global_log(false);
-            self.emit_ui_event("broadcast_done", &serde_json::json!({
-                "broadcastId": bid,
-                "sent": sent,
-                "skipped": skipped,
-                "failed": failed,
-                "total": total,
-                "relay": job.relay,
-                "hop": job.hop,
-                "maxHops": job.max_hops,
-                "relayNext": job.relay
-                    && job.hop < job.max_hops
-                    && !job.replies.is_empty(),
-                "stopped": false
-            }));
             // Relay putaran berikutnya: hanya jalan bila masih ada balasan
             // dari akun lain dan batas putaran belum tercapai.
-            if job.relay {
-                if job.hop >= job.max_hops {
-                    self.log_global(
-                        "ok",
-                        "broadcast",
-                        &bid,
-                        "",
-                        "relay_done",
-                        &format!("relay selesai: batas {} putaran tercapai", job.max_hops),
-                    );
-                } else {
-                    let labels: HashMap<String, String> = job
-                        .members
-                        .iter()
-                        .map(|id| (id.clone(), self.account_name(id)))
-                        .collect();
-                    let next_texts = relay_texts(&job.members, &job.replies, &labels);
-                    if next_texts.is_empty() {
+            let next_texts = if job.relay && job.hop < job.max_hops {
+                let labels: HashMap<String, String> = job
+                    .members
+                    .iter()
+                    .map(|id| (id.clone(), self.account_name(id)))
+                    .collect();
+                relay_texts(&job.members, &job.replies, &labels)
+            } else {
+                HashMap::new()
+            };
+            if !next_texts.is_empty() {
+                let next_hop = job.hop + 1;
+                let members: Vec<String> = job
+                    .members
+                    .iter()
+                    .filter(|id| next_texts.contains_key(*id))
+                    .cloned()
+                    .collect();
+                let count = members.len();
+                self.log_global(
+                    "info",
+                    "broadcast",
+                    &bid,
+                    "",
+                    "relay_turn",
+                    &format!(
+                        "putaran {next_hop}/{}: balasan diteruskan ke {count} akun",
+                        job.max_hops
+                    ),
+                );
+                self.emit_ui_event("relay_progress", &serde_json::json!({
+                    "broadcastId": bid,
+                    "turn": next_hop,
+                    "maxHops": job.max_hops,
+                    "detail": format!("Putaran {next_hop}/{}: balasan diteruskan ke {count} akun", job.max_hops)
+                }));
+                let max_hops = job.max_hops;
+                // Pakai broadcastId yang sama supaya UI menerima progres,
+                // balasan, dan done dari seluruh rantai relay.
+                self.start_broadcast_job(
+                    bid,
+                    String::new(),
+                    members,
+                    next_texts,
+                    true,
+                    max_hops,
+                    next_hop,
+                );
+            } else {
+                self.emit_ui_event("broadcast_done", &serde_json::json!({
+                    "broadcastId": bid,
+                    "sent": sent,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "total": total,
+                    "relay": job.relay,
+                    "hop": job.hop,
+                    "maxHops": job.max_hops,
+                    "relayNext": false,
+                    "stopped": false
+                }));
+                if job.relay {
+                    let detail = if job.hop >= job.max_hops {
+                        format!("batas {} putaran tercapai", job.max_hops)
+                    } else {
                         self.log_global(
                             "warn",
                             "broadcast",
@@ -4663,38 +4705,23 @@ impl App {
                             "relay_skip",
                             "relay berhenti: tidak ada balasan dari akun lain untuk diteruskan",
                         );
-                    } else {
-                        let next_hop = job.hop + 1;
-                        let next_bid = format!("{bid}-r{next_hop}");
-                        let members: Vec<String> = job
-                            .members
-                            .iter()
-                            .filter(|id| next_texts.contains_key(*id))
-                            .cloned()
-                            .collect();
-                        let count = members.len();
-                        self.log_global(
-                            "info",
-                            "broadcast",
-                            &next_bid,
-                            "",
-                            "relay_turn",
-                            &format!(
-                                "putaran {next_hop}/{}: balasan diteruskan ke {count} akun",
-                                job.max_hops
-                            ),
-                        );
-                        let max_hops = job.max_hops;
-                        self.start_broadcast_job(
-                            next_bid,
-                            String::new(),
-                            members,
-                            next_texts,
-                            true,
-                            max_hops,
-                            next_hop,
-                        );
-                    }
+                        "tidak ada balasan dari akun lain untuk diteruskan".to_string()
+                    };
+                    self.log_global(
+                        "ok",
+                        "broadcast",
+                        &bid,
+                        "",
+                        "relay_done",
+                        &format!("relay selesai: {detail}"),
+                    );
+                    self.emit_ui_event("relay_done", &serde_json::json!({
+                        "broadcastId": bid,
+                        "turn": job.hop,
+                        "maxHops": job.max_hops,
+                        "stopped": false,
+                        "detail": detail
+                    }));
                 }
             }
             // Status WhatsApp yang belum diketahui diisi setelah antrean selesai
@@ -6818,6 +6845,8 @@ mod relay_tests {
         assert_eq!(parse_relay_options(&empty), (false, 2));
         let on = serde_json::json!({"relay": true, "maxHops": 9});
         assert_eq!(parse_relay_options(&on), (true, 3));
+        let ui = serde_json::json!({"relayEnabled": true, "maxHops": 2});
+        assert_eq!(parse_relay_options(&ui), (true, 2));
         let low = serde_json::json!({"relay": true, "maxHops": 0});
         assert_eq!(parse_relay_options(&low), (true, 1));
     }
@@ -6862,10 +6891,23 @@ mod relay_tests {
     fn relay_ipc_and_events_are_wired_in_main_rs() {
         let src = include_str!("main.rs");
         assert!(src.contains(r#"Some("relay_stop")"#), "IPC relay_stop hilang");
-        assert!(src.contains(r#""broadcast_relay""#), "event broadcast_relay hilang");
+        assert!(src.contains(r#""relay_progress""#), "event relay_progress hilang");
         assert!(src.contains(r#""relay_start""#), "stage relay_start hilang");
         assert!(src.contains(r#""relay_turn""#), "stage relay_turn hilang");
         assert!(src.contains(r#""relay_done""#), "stage relay_done hilang");
+        let dashboard = include_str!("dashboard.html");
+        assert!(
+            dashboard.contains("relayEnabled"),
+            "UI harus mengirim relayEnabled"
+        );
+        assert!(
+            dashboard.contains("relay_progress"),
+            "UI harus mendengar relay_progress"
+        );
+        assert!(
+            dashboard.contains("type: 'relay_stop'"),
+            "UI harus mengirim relay_stop"
+        );
     }
 }
 
