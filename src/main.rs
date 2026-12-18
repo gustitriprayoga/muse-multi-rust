@@ -1040,6 +1040,16 @@ const DETECTION_JS: &str = r##"
     };
     var sleep = settingsSleep;
     try {
+      // Halaman akun yang baru dibuat bisa masih about:blank / sedang
+      // navigasi. Tunggu sebentar sampai domain muse.ai termuat, lalu lapor
+      // "started" supaya Rust berhenti mengirim ulang skrip.
+      var hostEnd = Date.now() + 15000;
+      while (Date.now() < hostEnd) {
+        if (!alive()) return;
+        if (/(^|\.)muse\.ai$/.test(location.hostname)) break;
+        await sleep(250);
+      }
+      progress("started", "Skrip diterima halaman");
       if (!/(^|\.)muse\.ai$/.test(location.hostname)) { broadcastDone[key] = "skipped"; progress("skipped", "Bukan halaman muse.ai"); return; }
       if (aaIsLogin()) { broadcastDone[key] = "skipped"; progress("skipped", "Belum login"); return; }
       // Halaman akun bisa masih memuat saat broadcast dimulai (webview belum
@@ -2980,6 +2990,8 @@ struct BroadcastCurrent {
     account_id: String,
     stage: String,
     deadline: u64,
+    /// Waktu terakhir skrip broadcast dikirim ulang (halaman belum siap).
+    last_nudge: u64,
 }
 
 struct BroadcastJob {
@@ -3025,6 +3037,8 @@ struct App {
     active_broadcast: Option<BroadcastJob>,
     broadcast_seq: u64,
     broadcast_seen: HashSet<String>,
+    /// Akun yang webview-nya sengaja dibangunkan selama broadcast berjalan.
+    broadcast_warm: HashSet<String>,
     pending_approvals: HashMap<String, Vec<serde_json::Value>>,
     pending_approvals_request: String,
 }
@@ -3319,6 +3333,24 @@ impl App {
         }
     }
 
+    /// Kirim skrip broadcast ke webview akun. Dipanggil ulang berkala sampai
+    /// halaman melapor "started", karena webview yang baru dibuat bisa belum
+    /// siap menerima skrip saat gilirannya mulai.
+    fn dispatch_broadcast_script(&mut self, bid: &str, acc: &str, text: &str) {
+        self.wake_background_view(acc);
+        let script = format!(
+            "window.__museBroadcastAccount && window.__museBroadcastAccount({},{},{});",
+            serde_json::to_string(bid).unwrap_or_else(|_| "\"\"".into()),
+            serde_json::to_string(acc).unwrap_or_else(|_| "\"\"".into()),
+            serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+        );
+        if let Some(view) = self.views.get(acc) {
+            if view.evaluate_script(&script).is_err() {
+                self.log_proxy(&format!("[broadcast] {bid} {acc}: skrip belum terkirim, dicoba lagi"));
+            }
+        }
+    }
+
     fn show_current(&mut self) {
         if !self.show_dashboard {
             if let Some(active) = self.store.active.clone() {
@@ -3333,9 +3365,10 @@ impl App {
             if is_active {
                 let _ = view.set_bounds(main_bounds(w, h, self.sidebar_w()));
                 let _ = view.set_visible(true);
-            } else if Some(id) == broadcast_id.as_ref() {
-                // Akun yang sedang dikirimi broadcast tetap "terlihat" oleh
-                // WebView2 di luar layar supaya timer JS-nya tidak di-throttle.
+            } else if Some(id) == broadcast_id.as_ref() || self.broadcast_warm.contains(id) {
+                // Akun yang sedang dikirimi broadcast (atau sudah disiapkan
+                // untuk gilirannya) tetap "terlihat" oleh WebView2 di luar
+                // layar supaya timer JS-nya tidak di-throttle.
                 let _ = view.set_bounds(background_bounds());
                 let _ = view.set_visible(true);
             } else {
@@ -3647,6 +3680,25 @@ impl App {
             results,
         });
         self.log_proxy(&format!("[broadcast] mulai {bid}: {count} akun"));
+        // "Lock sesi": bangunkan semua webview akun terpilih sekaligus di luar
+        // layar supaya halaman/sesi sudah siap sebelum giliran tiap akun. Tanpa
+        // ini, akun yang belum pernah dibuka baru dimuat saat gilirannya dan
+        // status tampak menggantung.
+        let warm_ids: Vec<String> = self
+            .active_broadcast
+            .as_ref()
+            .map(|job| job.queue.clone())
+            .unwrap_or_default();
+        for id in &warm_ids {
+            self.broadcast_warm.insert(id.clone());
+            self.wake_background_view(id);
+        }
+        if !warm_ids.is_empty() {
+            self.log_proxy(&format!(
+                "[broadcast] {bid}: {} sesi akun disiapkan di latar belakang",
+                warm_ids.len()
+            ));
+        }
         for (id, wa) in wa_labels {
             self.log_proxy(&format!("[broadcast] {bid} {id}: antre ({wa})"));
             self.emit_ui_event("broadcast_progress", &serde_json::json!({
@@ -3666,12 +3718,24 @@ impl App {
         let mut release_view = false;
         let mut out_status = status.clone();
         let mut label = acc.clone();
+        let mut started_now = false;
         if let Some(acc_data) = self.store.accounts.iter().find(|a| a.id == acc) {
             label = acc_data.name.clone();
         }
         if let Some(job) = self.active_broadcast.as_mut() {
             if job.id == bid && job.current.as_ref().map(|c| c.account_id.as_str()) == Some(acc.as_str()) {
                 match status.as_str() {
+                    "started" => {
+                        // Halaman sudah menerima skrip; hentikan pengiriman ulang
+                        // dan beri waktu cukup untuk composer + Send.
+                        if let Some(cur) = job.current.as_mut() {
+                            if cur.stage == "starting" {
+                                cur.stage = "running".into();
+                                cur.deadline = now + 120;
+                                started_now = true;
+                            }
+                        }
+                    }
                     "sent" => {
                         job.results.insert(acc.clone(), "sent".into());
                         if let Some(cur) = job.current.as_mut() {
@@ -3710,7 +3774,11 @@ impl App {
                 self.log_proxy(&format!("[broadcast] {bid} {label}: {out_status} ({detail})"));
             }
         }
+        if started_now {
+            self.log_proxy(&format!("[broadcast] {bid} {label}: halaman akun siap, mulai mengirim"));
+        }
         if release_view {
+            self.broadcast_warm.remove(&acc);
             self.show_current();
         }
     }
@@ -3738,6 +3806,7 @@ impl App {
                 "broadcastId": bid, "accountId": acc, "messageIds": ids, "text": text
             }));
             self.log_proxy(&format!("[broadcast] {bid} {label}: balasan terdeteksi ({} pesan)", ids.len()));
+            self.broadcast_warm.remove(&acc);
             self.show_current();
         }
     }
@@ -3750,30 +3819,46 @@ impl App {
         let mut progress_events: Vec<(String, String, String, String)> = Vec::new();
         let mut reply_timeouts: Vec<(String, String)> = Vec::new();
         let mut start: Option<(String, String, String)> = None;
+        let mut nudge: Option<(String, String, String)> = None;
         let mut done_id: Option<String> = None;
         let mut skipped_invalid: Vec<(String, String)> = Vec::new();
         let mut restore_view = false;
         if let Some(job) = self.active_broadcast.as_mut() {
-            if let Some(cur) = job.current.as_ref() {
+            let job_text = job.text.clone();
+            let mut expired: Option<(String, bool)> = None;
+            let mut retry: Option<String> = None;
+            if let Some(cur) = job.current.as_mut() {
                 if now > cur.deadline {
-                    if cur.stage == "waiting_reply" {
-                        // Kirim sudah sukses; jangan ubah hasil menjadi gagal hanya karena
-                        // balasan agent belum muncul.
-                        job.results.insert(cur.account_id.clone(), "sent".into());
-                        reply_timeouts.push((job.id.clone(), cur.account_id.clone()));
-                    } else {
-                        job.results.insert(cur.account_id.clone(), "failed".into());
-                        progress_events.push((
-                            job.id.clone(),
-                            cur.account_id.clone(),
-                            "failed".into(),
-                            "Timeout menunggu respons webview".into(),
-                        ));
-                    }
-                    job.current = None;
-                    job.next_allowed_at = now + 3;
-                    restore_view = true;
+                    expired = Some((cur.account_id.clone(), cur.stage == "waiting_reply"));
+                } else if cur.stage == "starting" && now >= cur.last_nudge + 4 {
+                    // Webview yang baru dibuat bisa menerima evaluate_script
+                    // sebelum halaman siap. Kirim ulang skrip sampai halaman
+                    // melapor "started", bukan menggantung lalu timeout.
+                    cur.last_nudge = now;
+                    retry = Some(cur.account_id.clone());
                 }
+            }
+            if let Some((acc, waiting_reply)) = expired {
+                if waiting_reply {
+                    // Kirim sudah sukses; jangan ubah hasil menjadi gagal hanya karena
+                    // balasan agent belum muncul.
+                    job.results.insert(acc.clone(), "sent".into());
+                    reply_timeouts.push((job.id.clone(), acc));
+                } else {
+                    job.results.insert(acc.clone(), "failed".into());
+                    progress_events.push((
+                        job.id.clone(),
+                        acc,
+                        "failed".into(),
+                        "Timeout menunggu respons webview".into(),
+                    ));
+                }
+                job.current = None;
+                job.next_allowed_at = now + 3;
+                restore_view = true;
+            }
+            if let Some(acc) = retry {
+                nudge = Some((job.id.clone(), acc, job_text));
             }
             while job.current.is_none() && now >= job.next_allowed_at && !job.queue.is_empty() {
                 let acc_id = job.queue.remove(0);
@@ -3782,6 +3867,7 @@ impl App {
                         account_id: acc_id.clone(),
                         stage: "starting".into(),
                         deadline: now + 60,
+                        last_nudge: now,
                     });
                     start = Some((job.id.clone(), acc_id, job.text.clone()));
                     break;
@@ -3815,16 +3901,11 @@ impl App {
         if let Some((bid, acc, text)) = start {
             // Jangan fokus ke webview latar belakang (bisa merebut fokus ketik
             // user); cukup bangunkan di luar layar agar timer JS-nya berjalan.
-            self.wake_background_view(&acc);
-            let script = format!(
-                "window.__museBroadcastAccount && window.__museBroadcastAccount({},{},{});",
-                serde_json::to_string(&bid).unwrap_or_else(|_| "\"\"".into()),
-                serde_json::to_string(&acc).unwrap_or_else(|_| "\"\"".into()),
-                serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into())
-            );
-            if let Some(view) = self.views.get(&acc) {
-                let _ = view.evaluate_script(&script);
-            }
+            self.broadcast_warm.insert(acc.clone());
+            self.dispatch_broadcast_script(&bid, &acc, &text);
+        }
+        if let Some((bid, acc, text)) = nudge {
+            self.dispatch_broadcast_script(&bid, &acc, &text);
         }
         if let Some(bid) = done_id {
             let results = self
@@ -3834,6 +3915,7 @@ impl App {
                 .unwrap_or_default();
             let (sent, skipped, failed, total) = broadcast_tally(&results);
             self.active_broadcast = None;
+            self.broadcast_warm.clear();
             self.log_proxy(&format!(
                 "[broadcast] {bid} selesai: {sent} terkirim, {skipped} dilewati, {failed} gagal (total {total})"
             ));
@@ -4688,6 +4770,7 @@ fn main() {
         active_broadcast: None,
         broadcast_seq: 0,
         broadcast_seen: HashSet::new(),
+        broadcast_warm: HashSet::new(),
         pending_approvals: HashMap::new(),
         pending_approvals_request: String::new(),
     };
@@ -5586,6 +5669,8 @@ class El {
 }
 const els = {};
 global.window = global;
+window.addEventListener = function () {};
+window.removeEventListener = function () {};
 global.CustomEvent = class { constructor(type, opts) { this.type = type; this.detail = opts && opts.detail; } };
 global.document = {
   body: new El('body'),
@@ -5837,6 +5922,63 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         let replies: Vec<_> = ipc.iter().filter(|m| m["type"] == "broadcast_reply").collect();
         assert_eq!(replies.len(), 1, "{raw}");
         assert_eq!(replies[0]["text"], "Halo dari Muse", "{raw}");
+    }
+
+    #[test]
+    fn broadcast_js_waits_for_page_then_reports_started_once() {
+        let broadcast = extract_between(DETECTION_JS, "// __BROADCAST_START__", "// __BROADCAST_END__");
+        let harness = r#"
+const ipc = [];
+global.window = global;
+let host = '';
+global.location = { get hostname() { return host; }, pathname: '/' };
+class FakeTA {
+  constructor() { this._v = ''; }
+  focus() {}
+  dispatchEvent() {}
+  getAttribute(k) { return k === 'aria-label' ? 'Message' : null; }
+}
+Object.defineProperty(FakeTA.prototype, 'value', { get() { return this._v; }, set(v) { this._v = v; } });
+global.HTMLTextAreaElement = FakeTA;
+global.InputEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+const ta = new FakeTA();
+let clicks = 0;
+const sendBtn = {
+  disabled: false, isConnected: true,
+  getAttribute(k) { return k === 'aria-label' ? 'Send' : null; },
+  getBoundingClientRect() { return { width: 40, height: 30 }; },
+  click() { clicks++; setTimeout(() => { msgs.push({ id: 'm-user-1', role: 'user', turn: 't-new' }); }, 20); setTimeout(() => { msgs.push({ id: 'm-assist-1', role: 'assistant', turn: 't-new', text: 'Halo dari Muse' }); }, 120); }
+};
+let msgs = [{ id: 'm-old', role: 'user', turn: 't-old' }];
+const msgEl = (m) => ({ innerText: m.text || '', textContent: m.text || '', getAttribute(k) { if (k === 'data-message-id') return m.id; if (k === 'data-message-role') return m.role; if (k === 'data-message-turn-id') return m.turn; return null; } });
+global.document = {
+  querySelector(sel) { return sel.indexOf('textarea') === 0 ? ta : null; },
+  querySelectorAll(sel) {
+    if (sel.indexOf('button') === 0) return [sendBtn];
+    if (sel.indexOf('[data-message-item="true"][data-message-role="user"]') === 0) return msgs.filter(m => m.role === 'user').map(msgEl);
+    if (sel.indexOf('[data-message-item="true"][data-message-role="assistant"]') === 0) return msgs.filter(m => m.role === 'assistant').map(msgEl);
+    if (sel === '[data-message-item="true"]') return msgs.map(msgEl);
+    return [];
+  }
+};
+function aaIsLogin() { return false; }
+function aaClick(el) { el.click(); }
+function settingsSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
+setTimeout(() => { host = 'muse.ai'; }, 400);
+"#;
+        let script = format!(
+            "{harness}\n{broadcast}\n(async () => {{\n await Promise.all([\n  window.__museBroadcastAccount('bc2','acc1','Halo Muse'),\n  window.__museBroadcastAccount('bc2','acc1','Halo Muse')\n ]);\n await settingsSleep(100);\n console.log(JSON.stringify({{ clicks, ipc }}));\n}})();"
+        );
+        let raw = run_node(&script);
+        let v: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        let ipc = v["ipc"].as_array().unwrap();
+        let started: Vec<_> = ipc.iter().filter(|m| m["status"] == "started").collect();
+        assert_eq!(started.len(), 1, "started harus dilaporkan sekali: {raw}");
+        // Skrip yang dikirim ulang (nudge) tidak boleh mengirim pesan dua kali.
+        assert_eq!(v["clicks"], 1, "{raw}");
+        assert!(ipc.iter().all(|m| m["status"] != "skipped"), "{raw}");
+        assert_eq!(ipc.iter().filter(|m| m["type"] == "broadcast_reply").count(), 1, "{raw}");
     }
 
 }
