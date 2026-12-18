@@ -16,3 +16,7 @@
 -keepclassmembers class * extends android.webkit.WebViewClient {
     public *;
 }
+
+# SSH tunnel (mwiede JSch) memakai reflection internal; jangan di-shrink.
+-keep class com.jcraft.jsch.** { *; }
+-dontwarn com.jcraft.jsch.**

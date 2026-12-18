@@ -16,10 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -39,12 +36,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.museai.container.AppProxy
+import com.museai.container.SshTunnel
 
 /**
  * Kartu "Jaringan / Proxy". Proxy bersifat LEVEL-APP: berlaku untuk SEMUA akun Muse
  * sekaligus (WebView tidak mendukung proxy berbeda per akun).
  *
- * Hanya mode manual: host, port, username, password. Default mati dan kosong.
+ * Hanya mode manual berupa tunnel SSH (setara versi Windows): host/port/user/password SSH.
+ * Default mati dan kosong.
  */
 @Composable
 fun NetworkProxyPage(
@@ -56,22 +55,24 @@ fun NetworkProxyPage(
     modifier: Modifier = Modifier
 ) {
     var enabled by remember(settings) { mutableStateOf(settings.enabled) }
-    var type by remember(settings) { mutableStateOf(settings.type) }
     var host by remember(settings) { mutableStateOf(settings.host) }
     var port by remember(settings) { mutableStateOf(settings.port) }
     var username by remember(settings) { mutableStateOf(settings.username) }
     var password by remember(settings) { mutableStateOf(settings.password) }
-    var typeMenuExpanded by remember { mutableStateOf(false) }
     var statusText by remember {
         mutableStateOf(
-            if (settings.enabled && settings.host.isNotBlank()) "Proxy aktif" else "Proxy belum diatur"
+            if (settings.enabled && settings.host.isNotBlank()) {
+                AppProxy.lastMessage.ifBlank { "Proxy aktif" }
+            } else {
+                "Proxy belum diatur"
+            }
         )
     }
     val proxySupported = remember { AppProxy.isSupported() }
 
     fun current(): ProxySettings = ProxySettings(
         enabled = enabled,
-        type = type,
+        type = settings.type,
         host = host.trim(),
         port = port.trim(),
         username = username.trim(),
@@ -80,9 +81,10 @@ fun NetworkProxyPage(
 
     fun applyAndSave(onApplied: ((Boolean, String) -> Unit)? = null) {
         val snapshot = current()
-        if (snapshot.enabled && snapshot.host.isBlank()) {
-            statusText = "Proxy belum diatur — isi host dan port"
-            onApplied?.invoke(false, "host kosong")
+        val problem = SshTunnel.configProblem(snapshot)
+        if (snapshot.enabled && problem != null) {
+            statusText = if (snapshot.host.isBlank()) "Proxy belum diatur — isi host dan port" else "Gagal: $problem"
+            onApplied?.invoke(false, problem ?: "konfigurasi belum lengkap")
             return
         }
         onSave(snapshot)
@@ -114,7 +116,7 @@ fun NetworkProxyPage(
                 color = MuseColors.TextSecondary
             )
             Text(
-                text = "Proxy Manual",
+                text = "Proxy SSH",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MuseColors.Ink
             )
@@ -132,7 +134,7 @@ fun NetworkProxyPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "PROXY MANUAL",
+                    text = "PROXY SSH (SEPERTI WINDOWS)",
                     style = MaterialTheme.typography.labelMedium.copy(
                         letterSpacing = 0.6.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -182,9 +184,10 @@ fun NetworkProxyPage(
 
                 Text(
                     text = if (proxySupported) {
-                        "Proxy berlaku untuk SELURUH aplikasi dan semua akun sekaligus, " +
-                            "bukan per akun — WebView Android tidak bisa memakai proxy berbeda " +
-                            "untuk tiap tab. Proxy juga dipakai tombol Tes IP."
+                        "Aplikasi membuka tunnel SSH ke host ini, lalu membuat SOCKS5 lokal " +
+                            "127.0.0.1 untuk SELURUH aplikasi dan semua akun sekaligus " +
+                            "(WebView Android tidak bisa proxy per akun). Tombol Tes IP juga " +
+                            "melewati tunnel ini."
                     } else {
                         "WebView perangkat ini tidak mendukung proxy override (butuh Android 10+)."
                     },
@@ -218,58 +221,21 @@ fun NetworkProxyPage(
                     }
                 }
 
-                Box {
-                    Surface(
-                        onClick = { typeMenuExpanded = true },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MuseColors.SurfaceWhite,
-                        border = BorderStroke(1.dp, MuseColors.BorderStrong),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Tipe: ${type.label}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MuseColors.Ink
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = MuseColors.TextSecondary
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = typeMenuExpanded,
-                        onDismissRequest = { typeMenuExpanded = false },
-                        containerColor = MuseColors.SurfaceWhite
-                    ) {
-                        ProxyType.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label, color = MuseColors.Ink) },
-                                onClick = {
-                                    type = option
-                                    typeMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "Tunnel SSH: isi host, port, user, dan password SSH. " +
+                        "Kredensial ini bukan proxy SOCKS/HTTP langsung.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MuseColors.TextSecondary
+                )
 
-                ProxyField("Host", host, { host = it }, "contoh: 12.34.56.78")
-                ProxyField("Port", port, { port = it }, "contoh: 8080", numeric = true)
-                ProxyField("Username (opsional)", username, { username = it }, "untuk HTTP proxy auth")
+                ProxyField("Host SSH", host, { host = it }, "contoh: sg-sgp02.example.com")
+                ProxyField("Port SSH", port, { port = it }, "default 22 (contoh user: 25481)", numeric = true)
+                ProxyField("User SSH", username, { username = it }, "contoh: root")
                 ProxyField(
-                    "Password (opsional)",
+                    "Password SSH",
                     password,
                     { password = it },
-                    "disimpan terenkripsi",
+                    "disimpan terenkripsi, tidak masuk log",
                     isPassword = true
                 )
 
