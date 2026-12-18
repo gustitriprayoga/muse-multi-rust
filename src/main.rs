@@ -1854,6 +1854,56 @@ fn proxy_result_log_line(
     }
 }
 
+/// Ringkasan satu batch cek proxy: akun mana yang benar lewat proxy,
+/// mana yang IP-nya berbeda, dan mana yang gagal.
+fn proxy_batch_summary_line(accounts: &[Account], proxy_active: bool) -> Option<String> {
+    if !proxy_active {
+        return None;
+    }
+    let checked: Vec<&Account> = accounts.iter().filter(|a| a.proxy_checked_at > 0).collect();
+    if checked.is_empty() {
+        return None;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for acc in &checked {
+        if !acc.proxy_ip.is_empty() {
+            *counts.entry(acc.proxy_ip.as_str()).or_insert(0) += 1;
+        }
+    }
+    let expected = counts
+        .iter()
+        .max_by_key(|(ip, n)| (**n, std::cmp::Reverse(ip.len())))
+        .map(|(ip, _)| *ip);
+    let mut ok = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    let mut different: Vec<String> = Vec::new();
+    for acc in &checked {
+        let name = if acc.name.trim().is_empty() { acc.id.as_str() } else { acc.name.as_str() };
+        if acc.proxy_ip.is_empty() {
+            failed.push(name.to_string());
+        } else if Some(acc.proxy_ip.as_str()) == expected {
+            ok += 1;
+        } else {
+            different.push(format!("{name} ({})", acc.proxy_ip));
+        }
+    }
+    let total = accounts.len();
+    let ip = expected.unwrap_or("-");
+    if failed.is_empty() && different.is_empty() && ok == total {
+        return Some(format!(
+            "[proxy] Ringkasan {ok}/{total} akun: semua terhubung via proxy (IP keluar {ip})"
+        ));
+    }
+    let mut line = format!("[proxy] Ringkasan {ok}/{total} akun terhubung via proxy (IP {ip})");
+    if !different.is_empty() {
+        line.push_str(&format!("; IP berbeda: {}", different.join(", ")));
+    }
+    if !failed.is_empty() {
+        line.push_str(&format!("; gagal: {}", failed.join(", ")));
+    }
+    Some(line)
+}
+
 /// Ambil id akun dari pesan IPC `switch` (kontrak dashboard: `id`).
 fn parse_switch_id(msg: &serde_json::Value) -> Option<String> {
     let id = msg["id"]
@@ -3900,6 +3950,15 @@ impl App {
                     &ip,
                     other_ip.as_deref(),
                 ));
+                // Saat semua akun selesai dicek, tulis satu ringkasan agar
+                // jelas akun mana yang benar-benar lewat proxy.
+                if via_proxy && !self.store.accounts.iter().any(|a| a.proxy_checking) {
+                    if let Some(line) =
+                        proxy_batch_summary_line(&self.store.accounts, via_proxy)
+                    {
+                        self.log_proxy(&line);
+                    }
+                }
                 save_store(&self.dir, &self.store);
                 self.push_state();
             }
@@ -5000,6 +5059,28 @@ window.ipc = { postMessage(s) { ipc.push(JSON.parse(s)); } };
         assert_eq!(all.len(), 2, "{raw}");
         assert_eq!(all[1]["ok"], false, "{raw}");
         assert_eq!(all[1]["ip"], "", "{raw}");
+    }
+
+    #[test]
+    fn proxy_batch_summary_lists_connected_different_and_failed_accounts() {
+        let mut a1 = Account::new("acc1".into(), "Akun 1".into(), "#4f7cff".into());
+        a1.proxy_ip = "203.0.113.7".into();
+        a1.proxy_checked_at = 10;
+        let mut a2 = Account::new("acc2".into(), "Akun 2".into(), "#22aa88".into());
+        a2.proxy_ip = "203.0.113.7".into();
+        a2.proxy_checked_at = 11;
+        let mut a3 = Account::new("acc3".into(), "Akun 3".into(), "#aa6622".into());
+        a3.proxy_ip = "198.51.100.9".into();
+        a3.proxy_checked_at = 12;
+        let mut a4 = Account::new("acc4".into(), "Akun 4".into(), "#777777".into());
+        a4.proxy_checked_at = 13;
+        let accounts = vec![a1, a2, a3, a4];
+        let line = proxy_batch_summary_line(&accounts, true).unwrap();
+        assert!(line.contains("2/4 akun terhubung via proxy"), "{line}");
+        assert!(line.contains("203.0.113.7"), "{line}");
+        assert!(line.contains("Akun 3 (198.51.100.9)"), "{line}");
+        assert!(line.contains("gagal: Akun 4"), "{line}");
+        assert!(proxy_batch_summary_line(&accounts, false).is_none());
     }
 
     #[test]
